@@ -3,8 +3,8 @@ import User from "../../../models/User";
 
 // GET /api/users
 export async function GET(request) {
-  await dbConnect();
   try {
+    await dbConnect();
     const users = await User.find({});
     return new Response(JSON.stringify({ success: true, data: users }), {
       status: 200,
@@ -17,8 +17,8 @@ export async function GET(request) {
 
 // POST /api/users
 export async function POST(request) {
-  await dbConnect();
   try {
+    await dbConnect();
     const body = await request.json();
     const user = await User.create(body);
     return new Response(JSON.stringify({ success: true, data: user }), {

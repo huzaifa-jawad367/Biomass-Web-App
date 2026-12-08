@@ -4,24 +4,18 @@ from fastapi.middleware.cors import CORSMiddleware
 import torch
 import numpy as np
 import cv2
-from PIL import Image
-import io
 from src.models import UnetVFLOW
 import argparse
-from typing import List, Optional
 import uvicorn
 import sys
 import os
-import pandas as pd
 from pathlib import Path
 import ee
 import geemap
 from datetime import datetime
 from dateutil.relativedelta import relativedelta
 import tempfile
-import shutil
 import base64
-import requests
 import rasterio
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -42,145 +36,163 @@ app.add_middleware(
 
 # Initialize Earth Engine
 try:
-    ee.Initialize(project='fyp-alimurad3422')
+    ee.Initialize(project=os.environ.get("EARTH_ENGINE_PROJECT"))
 except Exception as e:
     print(f"Error initializing Earth Engine: {str(e)}")
     print("Please authenticate Earth Engine first using: earthengine authenticate")
 
-# Function to download Sentinel imagery
-def get_sentinel_images(coordinates, output_dir):
+# BioMassters feature order: ascending VV/VH, descending VV/VH, ten
+# Sentinel-2 reflectance bands, then cloud probability.
+PATCH_SIZE = 256
+SAR_MIN = np.array([-25, -62, -25, -60], dtype=np.float32)
+SAR_MAX = np.array([29, 28, 30, 22], dtype=np.float32)
+OPTICAL_MAX = np.array(
+    [19616, 18400, 17536, 17097, 16928, 16768, 16593, 16492, 15401, 15226, 255],
+    dtype=np.float32,
+)
+OPTICAL_BANDS = ["B2", "B3", "B4", "B5", "B6", "B7", "B8", "B8A", "B11", "B12"]
+RADAR_BANDS = ["VV", "VH"]
+S2_BANDS = OPTICAL_BANDS + ["probability"]
+
+
+class PredictionUnavailable(ValueError):
+    pass
+
+
+def normalize_month(raw):
+    radar_data, optical_data = raw[:4], raw[4:]
+    radar_valid = np.isfinite(radar_data) & (radar_data != -9999)
+    optical_valid = np.isfinite(optical_data) & (optical_data != 0)
+    radar_data = np.where(radar_valid, radar_data, SAR_MIN[:, None, None])
+    radar_data = (radar_data - SAR_MIN[:, None, None]) / (SAR_MAX - SAR_MIN)[:, None, None]
+    optical_data = np.where(optical_valid, optical_data, 0) / OPTICAL_MAX[:, None, None]
+    return np.concatenate([radar_data, optical_data]), bool(radar_valid.any() or optical_valid.any())
+
+
+def get_monthly_images(coordinates, output_dir):
     roi = ee.Geometry.Polygon(coordinates)
-    os.makedirs(output_dir, exist_ok=True)
-    start_date = datetime(2023, 1, 1)
-    metadata_data = []
+    frames = []
+    available = []
+    start = datetime(2023, 1, 1)
 
-    def export_image(image, filename):
-        try:
-            geemap.ee_export_image(
-                image,
-                filename=filename,
-                scale=10,
-                region=roi,
-                file_per_band=False
-            )
-            return True
-        except Exception as e:
-            print(f"Error exporting {filename}: {str(e)}")
-            return False
+    for month in range(12):
+        begin = (start + relativedelta(months=month)).strftime("%Y-%m-%d")
+        end = (start + relativedelta(months=month + 1)).strftime("%Y-%m-%d")
+        radar = (ee.ImageCollection("COPERNICUS/S1_GRD")
+                 .filterBounds(roi).filterDate(begin, end)
+                 .filter(ee.Filter.eq("instrumentMode", "IW"))
+                 .filter(ee.Filter.listContains("transmitterReceiverPolarisation", "VV"))
+                 .filter(ee.Filter.listContains("transmitterReceiverPolarisation", "VH"))
+                 .select(RADAR_BANDS))
+        radar_layers = []
+        for orbit, suffix in (("ASCENDING", "asc"), ("DESCENDING", "desc")):
+            orbit_images = radar.filter(ee.Filter.eq("orbitProperties_pass", orbit))
+            empty = ee.Image.constant([-9999, -9999]).rename(RADAR_BANDS)
+            layer = ee.Image(ee.Algorithms.If(orbit_images.size(), orbit_images.mean(), empty))
+            radar_layers.append(layer.unmask(-9999, False).rename([f"VV_{suffix}", f"VH_{suffix}"]))
 
-    for i in range(12):
-        month_start_dt = start_date + relativedelta(months=i)
-        month_end_dt = month_start_dt + relativedelta(months=1)
-        month_start = ee.Date(month_start_dt.strftime("%Y-%m-%d"))
-        month_end = ee.Date(month_end_dt.strftime("%Y-%m-%d"))
-        month_num = f"{i+1:02d}"
+        clouds = (ee.ImageCollection("COPERNICUS/S2_CLOUD_PROBABILITY")
+                  .filterBounds(roi).filterDate(begin, end))
+        optical = (ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+                   .filterBounds(roi).filterDate(begin, end)
+                   .linkCollection(clouds, ["probability"])
+                   .sort("CLOUDY_PIXEL_PERCENTAGE"))
+        empty = ee.Image.constant([0] * len(S2_BANDS)).rename(S2_BANDS)
+        optical_layer = ee.Image(ee.Algorithms.If(
+            optical.size(), optical.first(), empty,
+        )).select(S2_BANDS).unmask(0, False)
 
-        s2_collection = ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED") \
-            .filterBounds(roi) \
-            .filterDate(month_start, month_end) \
-            .select(["B2", "B3", "B4", "B5", "B6", "B7", "B8", "B8A", "B11", "B12"])
+        stack = radar_layers[0].addBands(radar_layers[1]).addBands(optical_layer).toFloat()
+        path = Path(output_dir) / f"{month + 1:02d}.tif"
+        geemap.ee_export_image(stack, filename=str(path), scale=10, region=roi, file_per_band=False)
+        if not path.is_file():
+            raise RuntimeError(f"Could not download Earth Engine imagery for {begin[:7]}.")
 
-        s1_collection = ee.ImageCollection("COPERNICUS/S1_GRD") \
-            .filterBounds(roi) \
-            .filterDate(month_start, month_end) \
-            .filter(ee.Filter.eq('instrumentMode', 'IW')) \
-            .filter(ee.Filter.listContains("transmitterReceiverPolarisation", "VV")) \
-            .select("VV")
+        with rasterio.open(path) as raster:
+            raw = raster.read(masked=True, out_dtype="float32").filled(np.nan)
+        frame, has_imagery = normalize_month(raw)
+        frames.append(frame)
+        available.append(has_imagery)
 
-        s2_median = s2_collection.median()
-        s1_median = s1_collection.median()
+    return np.stack(frames).astype(np.float32), np.logical_not(available)
 
-        s2_filename = os.path.join(output_dir, f"{month_num}_s2.tif")
-        s1_filename = os.path.join(output_dir, f"{month_num}_s1.tif")
 
-        s2_success = export_image(s2_median, s2_filename)
-        s1_success = export_image(s1_median, s1_filename)
-
-        if s2_success and s1_success:
-            metadata_data.append({
-                'chip_id': f"{month_num}",
-                'year': month_start_dt.year,
-                'month': month_start_dt.month,
-                's2_path': s2_filename,
-                's1_path': s1_filename,
-                'split': 'test'
-            })
-
-    metadata_df = pd.DataFrame(metadata_data)
-    metadata_path = os.path.join(output_dir, "features_metadata.csv")
-    metadata_df.to_csv(metadata_path, index=False)
-
-    return metadata_path, output_dir
-
-# Helper to calculate metrics
-def calculate_metrics(preds):
-    gt = np.ones_like(preds)
-    mae = np.mean(np.abs(preds - gt))
-    rmse = np.sqrt(np.mean((preds - gt) ** 2))
-    return {"MAE": mae, "RMSE": rmse}
-
-# Function to read the TIFF image
-def read_tiff_image(file_path):
+def load_model():
+    path = Path(os.environ.get(
+        "BIOMASS_MODEL_WEIGHTS",
+        Path(__file__).resolve().parent / "models" / "biomassters-efficientnetv2-l-weights.pth",
+    ))
     try:
-        with rasterio.open(file_path) as src:
-            image = src.read()
-            # Transpose to (height, width, channels)
-            image = np.transpose(image, (1, 2, 0))
-            return image
-    except Exception as e:
-        print(f"Error reading {file_path}: {str(e)}")
+        weights = torch.load(path, map_location="cpu", weights_only=True)
+        args = argparse.Namespace(
+            backbone="tf_efficientnetv2_l.in21k",
+            pretrained=False,
+            in_channels=15,
+            out_indices=[0, 1, 2, 3, 4],
+            dec_channels=[384, 368, 352, 336, 320],
+            dec_attn_type="scse",
+            n_classes=1,
+        )
+        loaded = UnetVFLOW(args)
+        loaded.load_state_dict(weights, strict=True)
+        print(f"Loaded trained biomass weights from {path.name}")
+        return loaded.eval()
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"Error loading biomass model: {error}")
         return None
 
-# Load the pre-trained model
-def load_model():
-    args = argparse.Namespace(
-        backbone="efficientnet_b0",
-        in_channels=15,
-        out_indices=[0, 1, 2, 3, 4],
-        dec_channels=[256, 128, 64, 32, 16],
-        dec_attn_type="scse",
-        n_classes=1
-    )
-    model = UnetVFLOW(args)
-    try:
-        state_dict = torch.load("models~1/Model_veg_indices/tf_efficientnetv2_xl_in21k_f0_b2x1_e50_nrmse_devscse_attnlin_augs_decplus7_plus800eb_200ft/modelo_best.pth", map_location=torch.device('cpu'))
-        new_state_dict = {k.replace('module.', ''): v for k, v in state_dict.items()}
-        model.load_state_dict(new_state_dict, strict=False)
-        print("Model loaded successfully with strict=False")
-    except Exception as e:
-        print(f"Error loading model: {str(e)}")
-    model.eval()
-    return model
 
 model = load_model()
 
-# Function to split image into patches
-def split_into_patches(image, patch_size=256):
-    h, w, c = image.shape
-    patches = []
-    positions = []  # Store the position of each patch
-    
-    # For small images, pad to patch_size
-    if h < patch_size or w < patch_size:
-        # Create a zero-padded image of size patch_size x patch_size
-        padded_image = np.zeros((patch_size, patch_size, c), dtype=image.dtype)
-        # Place the original image in the top-left corner
-        padded_image[:h, :w, :] = image
-        patches.append(padded_image)
-        positions.append((0, 0))
-        print(f"Padded small image from {image.shape} to {padded_image.shape}")
-        return patches, positions
-    
-    # For larger images, proceed with normal patch extraction
-    for y in range(0, h, patch_size):
-        for x in range(0, w, patch_size):
-            if y + patch_size <= h and x + patch_size <= w:
-                patch = image[y:y + patch_size, x:x + patch_size]
-                patches.append(patch)
-                positions.append((y, x))
-    
-    print(f"Generated {len(patches)} patches from image of shape {image.shape}")
-    return patches, positions
+
+def predict_map(frames, missing_months, batch_size):
+    if missing_months.all():
+        raise PredictionUnavailable("No usable satellite imagery was found. Try another area.")
+    if batch_size < 1:
+        raise ValueError("Batch size must be positive.")
+
+    _, _, height, width = frames.shape
+    positions = [(y, x) for y in range(0, height, PATCH_SIZE) for x in range(0, width, PATCH_SIZE)]
+    biomass = np.empty((height, width), dtype=np.float32)
+
+    # Limit CPU batches so the large EfficientNet encoder can run on a desktop.
+    batch_size = min(batch_size, 2)
+    for start in range(0, len(positions), batch_size):
+        batch_positions = positions[start:start + batch_size]
+        patches = []
+        for y, x in batch_positions:
+            patch = frames[:, :, y:y + PATCH_SIZE, x:x + PATCH_SIZE]
+            pad_y, pad_x = PATCH_SIZE - patch.shape[-2], PATCH_SIZE - patch.shape[-1]
+            patches.append(np.pad(patch, ((0, 0), (0, 0), (0, pad_y), (0, pad_x))))
+        inputs = torch.from_numpy(np.stack(patches))
+        masks = torch.from_numpy(missing_months).expand(len(patches), -1)
+        with torch.inference_mode():
+            predictions = model(inputs, masks).numpy()
+        for (y, x), prediction in zip(batch_positions, predictions):
+            h, w = min(PATCH_SIZE, height - y), min(PATCH_SIZE, width - x)
+            biomass[y:y + h, x:x + w] = prediction[0, :h, :w]
+
+    return biomass
+
+
+def render_biomass(reconstructed_map):
+    valid = np.isfinite(reconstructed_map)
+    values = reconstructed_map[valid].astype(np.float64)
+    if not values.size:
+        raise PredictionUnavailable("The model could not estimate biomass for this area. Try another area.")
+
+    minimum, maximum = values.min(), values.max()
+    normalized = np.zeros(reconstructed_map.shape, dtype=np.uint8)
+    if maximum > minimum:
+        normalized[valid] = ((values - minimum) / (maximum - minimum) * 255).astype(np.uint8)
+    colors = cv2.applyColorMap(normalized, cv2.COLORMAP_JET)
+    image = cv2.cvtColor(colors, cv2.COLOR_BGR2BGRA)
+    image[..., 3] = valid.astype(np.uint8) * 255
+    success, png_buffer = cv2.imencode(".png", image)
+    if not success:
+        raise RuntimeError("Could not encode the biomass map as PNG.")
+    return float(values.mean()), base64.b64encode(png_buffer).decode("ascii")
+
 
 @app.post("/predict")
 async def predict_biomass(
@@ -188,176 +200,14 @@ async def predict_biomass(
     batch_size: int = Query(16, description="Batch size for prediction"),
     tta: int = Query(4, description="Number of test-time augmentations")
 ):
+    if model is None:
+        raise HTTPException(status_code=503, detail="Biomass prediction needs the trained model checkpoint.")
+
     try:
         with tempfile.TemporaryDirectory() as temp_dir:
-            metadata_path, images_dir = get_sentinel_images(coordinates['coordinates'], temp_dir)
-
-            df = pd.read_csv(metadata_path)
-            test_df = df[df.split == "test"].copy()
-
-            monthly_patches = {}
-            patch_positions = None
-            original_shape = None
-
-            for _, row in test_df.iterrows():
-                chip_id = row['chip_id']
-                print(f"Processing chip_id: {chip_id}")
-
-                s2_img = read_tiff_image(row['s2_path'])
-                s1_img = read_tiff_image(row['s1_path'])
-
-                if s2_img is None or s1_img is None:
-                    print(f"Error loading images for chip_id {chip_id}")
-                    continue
-
-                if original_shape is None:
-                    original_shape = s2_img.shape[:2]
-
-                # Ensure S2 has 14 channels
-                if s2_img.shape[2] > 14:
-                    s2_img = s2_img[:, :, :14]
-                elif s2_img.shape[2] < 14:
-                    padded_s2 = np.zeros((s2_img.shape[0], s2_img.shape[1], 14), dtype=s2_img.dtype)
-                    padded_s2[:, :, :s2_img.shape[2]] = s2_img
-                    s2_img = padded_s2
-
-                # Ensure S1 has 1 channel
-                if len(s1_img.shape) == 2:
-                    s1_img = np.expand_dims(s1_img, axis=2)
-                elif s1_img.shape[2] > 1:
-                    s1_img = s1_img[:, :, :1]
-
-                s2_img = s2_img.astype(np.float32) / 255.0
-                s1_img = s1_img.astype(np.float32) / 255.0
-
-                if s2_img.shape[:2] != s1_img.shape[:2]:
-                    print(f"Shape mismatch for {chip_id}, skipping")
-                    continue
-
-                print(f"Processing images for {chip_id} with shapes: S2: {s2_img.shape}, S1: {s1_img.shape}")
-
-                s2_patches, positions = split_into_patches(s2_img)
-                s1_patches, _ = split_into_patches(s1_img)
-                
-                if patch_positions is None:
-                    patch_positions = positions
-
-                if len(s2_patches) != len(s1_patches):
-                    print(f"Patch count mismatch for {chip_id}, skipping")
-                    continue
-
-                combined = []
-                for s2, s1 in zip(s2_patches, s1_patches):
-                    if s2.shape[2] != 14:
-                        print(f"Warning: S2 patch has {s2.shape[2]} channels instead of 14")
-                        continue
-                    if s1.shape[2] != 1:
-                        print(f"Warning: S1 patch has {s1.shape[2]} channels instead of 1")
-                        continue
-                    
-                    combined_patch = np.concatenate([s2, s1], axis=2)
-                    print(f"Combined patch shape: {combined_patch.shape}")
-                    combined.append(combined_patch)
-
-                monthly_patches[chip_id] = combined
-
-            months = sorted(monthly_patches.keys())
-            print(f"Found {len(months)} months: {months}")
-
-            if len(months) != 12:
-                raise ValueError(f"Incomplete data. Found only {len(months)} months.")
-
-            patch_counts = [len(patches) for patches in monthly_patches.values()]
-            print(f"Patch counts across months: {patch_counts}")
-
-            if not all(p == patch_counts[0] for p in patch_counts):
-                raise ValueError("Mismatch in number of patches across months.")
-
-            num_patches = patch_counts[0]
-            temporal_stack = []
-
-            for patch_idx in range(num_patches):
-                months_stack = []
-                try:
-                    for month in months:
-                        patch = monthly_patches[month][patch_idx]
-                        print(f"Processing patch {patch_idx} from month {month} with shape {patch.shape}")
-                        if patch.shape[2] != 15:
-                            print(f"Skipping patch {patch_idx} from {month}: expected 15 channels, got {patch.shape[2]}")
-                            continue
-                        tensor_patch = torch.from_numpy(patch).permute(2, 0, 1)
-                        months_stack.append(tensor_patch)
-
-                    if len(months_stack) == 12:
-                        patch_tensor = torch.stack(months_stack)  # [12, 15, 256, 256]
-                        temporal_stack.append(patch_tensor)
-                    else:
-                        print(f"Skipping patch {patch_idx}: incomplete monthly stack")
-
-                except Exception as ex:
-                    print(f"Skipping patch {patch_idx}: {str(ex)}")
-
-            if not temporal_stack:
-                raise ValueError("No valid patches to predict.")
-
-            # Process patches in batches
-            all_predictions = []
-            
-            for i in range(0, len(temporal_stack), batch_size):
-                batch = temporal_stack[i:i + batch_size]
-                input_tensor = torch.stack(batch)  # [batch_size, 12, 15, 256, 256]
-                mask = torch.zeros((input_tensor.shape[0], 12), dtype=torch.bool)
-
-                with torch.no_grad():
-                    predictions = model(input_tensor, mask)
-                
-                predictions_np = predictions.cpu().numpy()
-                print(f"Model output shape: {predictions_np.shape}")
-                
-                # Reshape predictions to match input image shape
-                h, w = original_shape
-                if len(predictions_np.shape) == 4:  # [batch_size, channels, height, width]
-                    predictions_np = predictions_np.squeeze(1)  # Remove channel dimension
-                
-                # Resize predictions to match original image size
-                resized_predictions = []
-                for pred in predictions_np:
-                    resized_pred = cv2.resize(pred, (w, h), interpolation=cv2.INTER_LINEAR)
-                    resized_predictions.append(resized_pred)
-                
-                all_predictions.extend(resized_predictions)
-
-            # Create final biomass map
-            reconstructed_map = np.zeros(original_shape)
-            
-            for idx, (y, x) in enumerate(patch_positions):
-                if idx < len(all_predictions):
-                    patch_map = all_predictions[idx]
-                    
-                    # For small images, use the entire resized prediction
-                    if h < 256 or w < 256:
-                        reconstructed_map = patch_map
-                    else:
-                        reconstructed_map[y:y+256, x:x+256] = patch_map
-
-            # Calculate average biomass value
-            average_biomass = float(np.mean(reconstructed_map))
-
-            # Save rasterized map as PNG
-            # output_path = os.path.join(temp_dir, "biomass_map.png")
-            output_path = os.path.join('/', "biomass_map.png")
-            print(f"Saving output to:  {output_path}")
-            # Normalize the map to 0-255 range for visualization
-            normalized_map = ((reconstructed_map - reconstructed_map.min()) / 
-                            (reconstructed_map.max() - reconstructed_map.min()) * 255).astype(np.uint8)
-            
-            # Apply a colormap for better visualization
-            colored_map = cv2.applyColorMap(normalized_map, cv2.COLORMAP_JET)
-            cv2.imwrite(output_path, colored_map)
-
-            # Read the PNG file and convert to base64
-            with open(output_path, "rb") as image_file:
-                encoded_image = base64.b64encode(image_file.read()).decode()
+            frames, missing_months = get_monthly_images(coordinates["coordinates"], temp_dir)
+            reconstructed_map = predict_map(frames, missing_months, batch_size)
+            average_biomass, encoded_image = render_biomass(reconstructed_map)
 
             return JSONResponse({
                 "biomass": average_biomass,
@@ -365,9 +215,11 @@ async def predict_biomass(
                 "message": "Prediction successful"
             })
 
+    except PredictionUnavailable as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
     except Exception as e:
         print(f"Error during prediction: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Biomass prediction failed. Try again in a moment.") from e
 
 @app.get("/")
 async def root():

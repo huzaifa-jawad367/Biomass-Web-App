@@ -8,7 +8,7 @@ export async function POST(request) {
     const { coordinates, imageUrl, biomass, userEmail } = await request.json();
 
     // Validate required fields
-    if (!coordinates || !imageUrl || !biomass || !userEmail) {
+    if (!coordinates || !imageUrl || !Number.isFinite(biomass) || !userEmail) {
       return NextResponse.json(
         { message: 'Missing required fields' },
         { status: 400 }

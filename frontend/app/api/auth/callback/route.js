@@ -5,8 +5,10 @@ import { createClient } from '../../../../utils/supabase/server'
 export async function GET(request) {
   const { searchParams, origin } = new URL(request.url)
   const code = searchParams.get('code')
-  // if "next" is in param, use it as the redirect URL
-  const next = searchParams.get('next') ?? '/'
+  const isRecovery = searchParams.get('redirect_to') === '/protected/reset-password'
+  const requestedPath = searchParams.get('next') ?? '/'
+  const isLocalPath = requestedPath.startsWith('/') && !requestedPath.startsWith('//') && !requestedPath.includes('\\')
+  const next = isRecovery ? '/reset-password' : (isLocalPath ? requestedPath : '/')
 
   if (code) {
     const supabase = await createClient()
@@ -25,6 +27,9 @@ export async function GET(request) {
     }
   }
 
-  // return the user to an error page with instructions
-  return NextResponse.redirect(`${origin}/api/auth/auth-code-error`)
+  const fallback = new URL(isRecovery ? '/forgot-password' : '/sign-in', origin)
+  fallback.searchParams.set('error', isRecovery
+    ? 'Request a new password reset link and open it in the same browser.'
+    : 'If you just verified your email, sign in below. Otherwise, reopen the confirmation link in the browser you used to sign up.')
+  return NextResponse.redirect(fallback)
 }

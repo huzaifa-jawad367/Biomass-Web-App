@@ -48,7 +48,7 @@ class TimmEncoder(nn.Module):
         self.model = timm.create_model(
             cfg.backbone,
             in_chans=cfg.in_channels,
-            pretrained=True,
+            pretrained=getattr(cfg, "pretrained", True),
             num_classes=0,
             features_only=True,
             output_stride=output_stride if output_stride != 32 else None,

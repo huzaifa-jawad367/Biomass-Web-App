@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useRef, useState, useCallback } from "react";
+import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { Button } from "../components/ui/button";
 import {
   Dialog,
@@ -10,12 +10,15 @@ import {
 } from "../components/ui/dialog";
 import { toast } from "sonner";
 import Image from "next/image";
+import { loadGoogleMaps } from "../lib/googleMaps";
 
 const DrawingMap = ({ user }) => {
   const mapRef = useRef(null);
-  const drawingManagerRef = useRef(null);
+  const shapeRef = useRef(null);
   const [map, setMap] = useState(null);
-  const [selectedShape, setSelectedShape] = useState(null);
+  const [drawingMode, setDrawingMode] = useState(null);
+  const [points, setPoints] = useState([]);
+  const [mapError, setMapError] = useState(null);
   const [shapeCoordinates, setShapeCoordinates] = useState(null);
   const [shapeArea, setShapeArea] = useState(0);
   const [open, setOpen] = useState(false);
@@ -26,95 +29,97 @@ const DrawingMap = ({ user }) => {
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    const initializeMap = () => {
-      const google = window.google;
-      const mapInstance = new google.maps.Map(mapRef.current, {
-        center: { lat: 30.1575, lng: 71.5249 },
-        zoom: 8,
-        mapTypeId: google.maps.MapTypeId.SATELLITE,
-      });
-      setMap(mapInstance);
-
-      const drawingManager = new google.maps.drawing.DrawingManager({
-        drawingMode: google.maps.drawing.OverlayType.POLYGON,
-        drawingControl: true,
-        drawingControlOptions: {
-          position: google.maps.ControlPosition.TOP_CENTER,
-          drawingModes: [
-            google.maps.drawing.OverlayType.POLYGON,
-            google.maps.drawing.OverlayType.RECTANGLE,
-          ],
-        },
-        polygonOptions: {
-          fillColor: "#00FF00",
-          fillOpacity: 0.2,
-          strokeWeight: 2,
-        },
-        rectangleOptions: {
-          fillColor: "#0000FF",
-          fillOpacity: 0.2,
-          strokeWeight: 2,
-        },
-      });
-
-      drawingManager.setMap(mapInstance);
-      drawingManagerRef.current = drawingManager;
-
-      google.maps.event.addListener(drawingManager, "overlaycomplete", (event) => {
-        if (selectedShape) selectedShape.setMap(null);
-
-        const shape = event.overlay;
-        shape.type = event.type;
-        setSelectedShape(shape);
-        setOpen(true);
-
-        let coords, areaInSquareMeters;
-        if (shape.type === "polygon") {
-          coords = shape.getPath().getArray().map((latLng) => ({
-            lat: latLng.lat(),
-            lng: latLng.lng(),
-          }));
-          areaInSquareMeters = google.maps.geometry.spherical.computeArea(shape.getPath());
-        } else if (shape.type === "rectangle") {
-          const bounds = shape.getBounds();
-          const ne = bounds.getNorthEast();
-          const sw = bounds.getSouthWest();
-          const nw = new google.maps.LatLng(ne.lat(), sw.lng());
-          const se = new google.maps.LatLng(sw.lat(), ne.lng());
-          coords = [
-            { lat: ne.lat(), lng: ne.lng() },
-            { lat: nw.lat(), lng: nw.lng() },
-            { lat: sw.lat(), lng: sw.lng() },
-            { lat: se.lat(), lng: se.lng() },
-          ];
-          areaInSquareMeters = google.maps.geometry.spherical.computeArea([
-            ne, nw, sw, se, ne
-          ]);
-        }
-
-        setShapeCoordinates(coords);
-        setShapeArea(areaInSquareMeters / 1e6); // km²
-        setBiomassData(null);
-        setBiomassImage(null);
-        setError(null);
-      });
+    let active = true;
+    const initializeMap = async () => {
+      try {
+        const maps = await loadGoogleMaps();
+        const [{ Map }] = await Promise.all([
+          maps.importLibrary("maps"),
+          maps.importLibrary("geometry"),
+        ]);
+        if (!active) return;
+        setMap(new Map(mapRef.current, {
+          center: { lat: 30.1575, lng: 71.5249 },
+          zoom: 8,
+          mapTypeId: "satellite",
+          clickableIcons: false,
+        }));
+      } catch (error) {
+        if (active) setMapError(error.message);
+      }
     };
 
-    if (!window.google) {
-      const script = document.createElement("script");
-      script.src = `https://maps.googleapis.com/maps/api/js?key=${process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY}&libraries=drawing,geometry`;
-      script.async = true;
-      script.onload = initializeMap;
-      document.head.appendChild(script);
-    } else {
-      initializeMap();
-    }
+    initializeMap();
 
     return () => {
-      if (selectedShape) selectedShape.setMap(null);
-      if (drawingManagerRef.current) drawingManagerRef.current.setMap(null);
+      active = false;
+      shapeRef.current?.setMap(null);
     };
   }, []);
+
+  useEffect(() => {
+    if (!map || !drawingMode) return;
+    const listener = map.addListener("click", ({ latLng }) => {
+      if (!latLng) return;
+      setPoints((current) => {
+        if (drawingMode === "rectangle" && current.length === 2) return [latLng.toJSON()];
+        return [...current, latLng.toJSON()];
+      });
+    });
+    return () => listener.remove();
+  }, [map, drawingMode]);
+
+  const selection = useMemo(() => drawingMode === "rectangle" && points.length === 2
+    ? [
+        points[0],
+        { lat: points[0].lat, lng: points[1].lng },
+        points[1],
+        { lat: points[1].lat, lng: points[0].lng },
+      ]
+    : points, [drawingMode, points]);
+
+  useEffect(() => {
+    if (!map || !drawingMode) return;
+    const { Polygon } = window.google.maps;
+    const preview = new Polygon({
+      map,
+      paths: selection,
+      clickable: false,
+      fillColor: "#00FF00",
+      fillOpacity: 0.2,
+      strokeWeight: 2,
+    });
+    return () => preview.setMap(null);
+  }, [map, drawingMode, selection]);
+
+  const beginDrawing = (mode) => {
+    setPoints([]);
+    setDrawingMode(mode);
+  };
+
+  const finishDrawing = () => {
+    const area = window.google.maps.geometry.spherical.computeArea(selection);
+    if (area <= 0) {
+      toast.warning("Choose an area with distinct corners.");
+      return;
+    }
+    shapeRef.current?.setMap(null);
+    shapeRef.current = new window.google.maps.Polygon({
+      map,
+      paths: selection,
+      clickable: false,
+      fillColor: "#00FF00",
+      fillOpacity: 0.2,
+      strokeWeight: 2,
+    });
+    setShapeCoordinates(selection);
+    setShapeArea(area / 1e6);
+    setBiomassData(null);
+    setBiomassImage(null);
+    setError(null);
+    setDrawingMode(null);
+    setOpen(true);
+  };
 
   const handleCalculateBiomass = useCallback(async (onComplete) => {
     if (!shapeCoordinates) return;
@@ -141,26 +146,16 @@ const DrawingMap = ({ user }) => {
         body: JSON.stringify(payload),
       });
 
-      if (!response.ok) throw new Error("Failed to fetch biomass data.");
       const result = await response.json();
+      if (!response.ok) {
+        setError(typeof result.detail === "string" ? result.detail : "Biomass prediction failed. Try again.");
+        return;
+      }
 
       setBiomassData(result);
-      setBiomassImage(result.raster_map || null);
-      if (result.raster_map) {
-        const byteString = atob(result.raster_map.split(",")[1] || result.raster_map);
-        const mimeString = "image/png";
-        const ab = new ArrayBuffer(byteString.length);
-        const ia = new Uint8Array(ab);
-        for (let i = 0; i < byteString.length; i++) {
-          ia[i] = byteString.charCodeAt(i);
-        }
-        const blob = new Blob([ab], { type: mimeString });
-        const imageUrl = URL.createObjectURL(blob);
-        setBiomassImage(imageUrl);
-      }
-    } catch (err) {
-      console.error(err);
-      setError("Error calculating biomass.");
+      setBiomassImage(result.raster_map ? `data:image/png;base64,${result.raster_map}` : null);
+    } catch {
+      setError("Could not reach the biomass prediction service. Try again.");
     } finally {
       setIsBiomassLoading(false);
       if (onComplete) onComplete();
@@ -246,6 +241,22 @@ const DrawingMap = ({ user }) => {
   return (
     <div className="h-screen w-full relative mx-2 md:mx-32" style={{ height: "80vh" }}>
       <div ref={mapRef} className="h-full w-full" />
+      {mapError && <p role="alert" className="absolute left-4 top-4 rounded bg-white p-3">{mapError}</p>}
+      {map && (
+        <div className="absolute left-2 top-2 flex flex-wrap items-center gap-2 rounded bg-white p-2 shadow">
+          <Button size="sm" variant="outline" onClick={() => beginDrawing("polygon")}>Draw polygon</Button>
+          <Button size="sm" variant="outline" onClick={() => beginDrawing("rectangle")}>Draw rectangle</Button>
+          {drawingMode && (
+            <>
+              <span className="text-sm">
+                {drawingMode === "rectangle" ? "Click two opposite corners." : "Click each corner of the area."}
+              </span>
+              <Button size="sm" disabled={selection.length < 3} onClick={finishDrawing}>Select area</Button>
+              <Button size="sm" variant="outline" onClick={() => setDrawingMode(null)}>Cancel</Button>
+            </>
+          )}
+        </div>
+      )}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
           <DialogHeader>
@@ -275,7 +286,7 @@ const DrawingMap = ({ user }) => {
                 className="mt-2 w-full h-auto rounded"
               />
             )}
-            {biomassData?.biomass && <p>Biomass: {biomassData.biomass} tons</p>}
+            {biomassData && <p>Mean biomass density: {biomassData.biomass.toFixed(2)} t/ha</p>}
           </div>
           <DialogFooter>
             <Button

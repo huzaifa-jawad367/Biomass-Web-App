@@ -79,6 +79,20 @@ extract into `models` folder.
 unzip models.zip -d models
 ```
 
+For the web API, convert the original EfficientNetV2-L checkpoint to a
+weights-only file and run the API with the Earth Engine project you configured:
+
+```text
+python convert_checkpoint.py path/to/modelo_best.pth
+earthengine set_project YOUR_GOOGLE_CLOUD_PROJECT_ID
+python app.py
+```
+
+Install the API environment with `pip install -r api_requirements.txt`. The
+API looks for the converted weights in
+`models/biomassters-efficientnetv2-l-weights.pth`. Set `BIOMASS_MODEL_WEIGHTS`
+to use a different path to the same weights. Only convert trusted checkpoints.
+
 To run inference from the command line
 
 ```bash
