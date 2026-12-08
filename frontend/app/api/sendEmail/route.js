@@ -1,96 +1,82 @@
-import nodemailer from "nodemailer";
-import fs from "fs/promises";
-import path from "path";
-import { fileURLToPath } from "url";
-import os from "os";
+﻿import nodemailer from "nodemailer";
+import { NextResponse } from "next/server";
+import { createClient } from "../../../utils/supabase/server";
 
-export async function POST(req) {
+const pngSignature = "89504e470d0a1a0a";
+const pngPrefix = "data:image/png;base64,";
+const maxImageBytes = 8 * 1024 * 1024;
+
+function getMailConfig() {
+  const host = process.env.EMAIL_HOST || process.env.SMTP_HOST;
+  const port = Number(process.env.EMAIL_PORT || process.env.SMTP_PORT || 465);
+  const user = process.env.EMAIL_USER || process.env.SMTP_USER;
+  const pass = process.env.EMAIL_PASS || process.env.SMTP_PASSWORD;
+  const from = process.env.EMAIL_FROM || process.env.SMTP_FROM || user;
+  const localDevelopment = process.env.NODE_ENV === "development" && ["127.0.0.1", "localhost", "::1"].includes(host);
+
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535 || !from ||
+      (!localDevelopment && (!user || !pass))) return null;
+
+  return {
+    from,
+    transport: {
+      host, port, secure: port === 465, requireTLS: port !== 465 && !localDevelopment,
+      auth: user && pass ? { user, pass } : undefined,
+      connectionTimeout: 10_000, greetingTimeout: 10_000, socketTimeout: 20_000,
+    },
+  };
+}
+
+const failure = (message, status) => NextResponse.json({ success: false, message }, { status });
+
+export async function POST(request) {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user?.email) return failure("Sign in to send a biomass report.", 401);
+
+  const body = await request.json().catch(() => null);
+  const { area, coordinates, result } = body || {};
+  if (!Number.isFinite(area) || area <= 0 || !Number.isFinite(result?.biomass) ||
+      !Array.isArray(coordinates) || coordinates.length < 3 ||
+      !coordinates.every(point => Number.isFinite(point?.lat) && Number.isFinite(point?.lng)) ||
+      typeof result.imageUrl !== "string" || !result.imageUrl.startsWith(pngPrefix) ||
+      result.imageUrl.length > pngPrefix.length + Math.ceil(maxImageBytes / 3) * 4) {
+    return failure("Calculate a biomass result before sending the report.", 400);
+  }
+
+  const image = Buffer.from(result.imageUrl.slice(pngPrefix.length), "base64");
+  if (image.length > maxImageBytes || image.toString("hex", 0, 8) !== pngSignature) {
+    return failure("The report does not contain a usable PNG image.", 400);
+  }
+
+  const config = getMailConfig();
+  if (!config) return failure("Email delivery is not configured on the server.", 503);
+
   try {
-    const { area, coordinates, biomass, email } = await req.json();
-    const { biomass: biomassValue, raster_map, message } = biomass || {};
-
-    console.error("Received data:", { area, coordinates, biomassValue, email });
-
-    if (!email) {
-      return new Response(
-        JSON.stringify({ success: false, message: "Recipient email is required" }),
-        { status: 400, headers: { "Content-Type": "application/json" } }
-      );
-    }
-
-    // Convert base64 image to PNG file
-    const imageBuffer = Buffer.from(raster_map, "base64");
-    const tempDir = os.tmpdir();
-    const imagePath = path.join(tempDir, `biomass_${Date.now()}.png`);
-    await fs.writeFile(imagePath, imageBuffer);
-
-    const transporter = nodemailer.createTransport({
-      host: process.env.EMAIL_HOST,
-      port: process.env.EMAIL_PORT,
-      secure: true,
-      auth: {
-        user: process.env.EMAIL_USER,
-        pass: process.env.EMAIL_PASS,
-      },
+    const transporter = nodemailer.createTransport(config.transport);
+    const info = await transporter.sendMail({
+      from: config.from,
+      to: user.email,
+      subject: "AI-ForCaST biomass report",
+      text: [
+        "Biomass calculation report",
+        "Area: " + area.toFixed(4) + " km²",
+        "Mean biomass density: " + result.biomass.toFixed(2) + " t/ha",
+        "",
+        "Selected coordinates:",
+        ...coordinates.map(({ lat, lng }) => lat.toFixed(6) + ", " + lng.toFixed(6)),
+        "",
+        "The biomass heatmap is attached.",
+      ].join("\n"),
+      attachments: [{ filename: "biomass-heatmap.png", content: image, contentType: "image/png" }],
     });
-
-    const emailHtml = `
-      <div style="font-family: Arial, sans-serif; color: #333; padding: 20px;">
-        <h2 style="color: #2e6c80;">🌿 Biomass Calculation Report</h2>
-        <p>Dear User,</p>
-        <p>Here is your biomass calculation result based on the data provided:</p>
-
-        <table style="width: 100%; border-collapse: collapse; margin-top: 20px;">
-          <tr style="background-color: #f0f0f0;">
-            <td style="padding: 10px; font-weight: bold;">📍 Area</td>
-            <td style="padding: 10px;">${area}</td>
-          </tr>
-          <tr>
-            <td style="padding: 10px; font-weight: bold;">🌐 Coordinates</td>
-            <td style="padding: 10px;"><pre style="margin: 0;">${JSON.stringify(coordinates, null, 2)}</pre></td>
-          </tr>
-          <tr style="background-color: #f0f0f0;">
-            <td style="padding: 10px; font-weight: bold;">🌲 Estimated Biomass</td>
-            <td style="padding: 10px;">${biomassValue}</td>
-          </tr>
-        </table>
-
-        <p style="margin-top: 30px;">📷 A biomass visualization is attached to this email as an image.</p>
-
-        <p style="margin-top: 30px;">If you have any questions or need further analysis, feel free to reply to this email.</p>
-        <p style="margin-top: 20px;">Best regards,<br/><strong>ARForestApp Team</strong></p>
-      </div>
-    `;
-
-    const mailOptions = {
-      from: process.env.EMAIL_FROM,
-      to: email,
-      subject: "🌿 Biomass Calculation Results",
-      html: emailHtml,
-      attachments: [
-        {
-          filename: "biomass_result.png",
-          path: imagePath,
-          cid: "biomass_image", // Not embedded in this case, but usable if needed
-        },
-      ],
-    };
-
-    await transporter.sendMail(mailOptions);
-
-    // Clean up the image file after sending
-    await fs.unlink(imagePath);
-
-    return new Response(JSON.stringify({ success: true, message: "Email sent successfully" }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    });
-
+    if (!info.accepted.length) return failure("The mail server did not accept the report.", 502);
+    return NextResponse.json({ success: true });
   } catch (error) {
-    console.error("Error sending email:", error);
-    return new Response(JSON.stringify({ success: false, message: "Failed to send email" }), {
-      status: 500,
-      headers: { "Content-Type": "application/json" },
-    });
+    console.error("Biomass SMTP delivery failed", { code: error.code, responseCode: error.responseCode });
+    if (error.code === "EAUTH") {
+      return failure("The mail provider rejected the server credentials. Update the SMTP credentials and try again.", 502);
+    }
+    return failure("The mail server could not send this report. Try again later.", 502);
   }
 }

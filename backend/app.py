@@ -17,6 +17,9 @@ from dateutil.relativedelta import relativedelta
 import tempfile
 import base64
 import rasterio
+from rasterio.features import geometry_mask
+from rasterio.transform import array_bounds
+from rasterio.warp import calculate_default_transform, reproject, transform_bounds, transform_geom
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -73,6 +76,7 @@ def get_monthly_images(coordinates, output_dir):
     roi = ee.Geometry.Polygon(coordinates)
     frames = []
     available = []
+    grid = None
     start = datetime(2023, 1, 1)
 
     for month in range(12):
@@ -104,17 +108,21 @@ def get_monthly_images(coordinates, output_dir):
 
         stack = radar_layers[0].addBands(radar_layers[1]).addBands(optical_layer).toFloat()
         path = Path(output_dir) / f"{month + 1:02d}.tif"
-        geemap.ee_export_image(stack, filename=str(path), scale=10, region=roi, file_per_band=False)
+        geemap.ee_export_image(stack, filename=str(path), scale=10, crs="EPSG:4326", region=roi, file_per_band=False)
         if not path.is_file():
             raise RuntimeError(f"Could not download Earth Engine imagery for {begin[:7]}.")
 
         with rasterio.open(path) as raster:
+            month_grid = raster.crs, raster.transform, raster.bounds, raster.shape
+            if grid is not None and month_grid != grid:
+                raise RuntimeError("Earth Engine returned imagery on different grids.")
+            grid = month_grid
             raw = raster.read(masked=True, out_dtype="float32").filled(np.nan)
         frame, has_imagery = normalize_month(raw)
         frames.append(frame)
         available.append(has_imagery)
 
-    return np.stack(frames).astype(np.float32), np.logical_not(available)
+    return np.stack(frames).astype(np.float32), np.logical_not(available), grid
 
 
 def load_model():
@@ -175,23 +183,45 @@ def predict_map(frames, missing_months, batch_size):
     return biomass
 
 
-def render_biomass(reconstructed_map):
-    valid = np.isfinite(reconstructed_map)
+def render_biomass(reconstructed_map, coordinates, grid):
+    crs, affine, bounds, shape = grid
+    polygon = transform_geom("EPSG:4326", crs, {"type": "Polygon", "coordinates": coordinates})
+    inside = geometry_mask([polygon], out_shape=shape, transform=affine, invert=True)
+    valid = inside & np.isfinite(reconstructed_map)
     values = reconstructed_map[valid].astype(np.float64)
     if not values.size:
         raise PredictionUnavailable("The model could not estimate biomass for this area. Try another area.")
 
     minimum, maximum = values.min(), values.max()
-    normalized = np.zeros(reconstructed_map.shape, dtype=np.uint8)
+    # The browser stretches a GroundOverlay in Web Mercator coordinates.
+    mercator = "EPSG:3857"
+    overlay_affine, width, height = calculate_default_transform(crs, mercator, shape[1], shape[0], *bounds)
+    overlay = np.full((height, width), np.nan, dtype=np.float32)
+    reproject(
+        source=np.where(valid, reconstructed_map, np.nan), destination=overlay,
+        src_transform=affine, src_crs=crs, src_nodata=np.nan,
+        dst_transform=overlay_affine, dst_crs=mercator, dst_nodata=np.nan,
+    )
+    overlay_valid = np.isfinite(overlay)
+    if not overlay_valid.any():
+        raise PredictionUnavailable("The selected area is too small to display a biomass map.")
+    normalized = np.zeros(overlay.shape, dtype=np.uint8)
     if maximum > minimum:
-        normalized[valid] = ((values - minimum) / (maximum - minimum) * 255).astype(np.uint8)
+        normalized[overlay_valid] = ((overlay[overlay_valid] - minimum) / (maximum - minimum) * 255).astype(np.uint8)
     colors = cv2.applyColorMap(normalized, cv2.COLORMAP_JET)
     image = cv2.cvtColor(colors, cv2.COLOR_BGR2BGRA)
-    image[..., 3] = valid.astype(np.uint8) * 255
+    image[..., 3] = overlay_valid.astype(np.uint8) * 255
     success, png_buffer = cv2.imencode(".png", image)
     if not success:
         raise RuntimeError("Could not encode the biomass map as PNG.")
-    return float(values.mean()), base64.b64encode(png_buffer).decode("ascii")
+    west, south, east, north = transform_bounds(
+        mercator, "EPSG:4326", *array_bounds(height, width, overlay_affine)
+    )
+    return (
+        float(values.mean()), base64.b64encode(png_buffer).decode("ascii"),
+        {"west": west, "south": south, "east": east, "north": north},
+        {"min": float(minimum), "max": float(maximum)},
+    )
 
 
 @app.post("/predict")
@@ -205,13 +235,16 @@ async def predict_biomass(
 
     try:
         with tempfile.TemporaryDirectory() as temp_dir:
-            frames, missing_months = get_monthly_images(coordinates["coordinates"], temp_dir)
+            polygon = coordinates["coordinates"]
+            frames, missing_months, grid = get_monthly_images(polygon, temp_dir)
             reconstructed_map = predict_map(frames, missing_months, batch_size)
-            average_biomass, encoded_image = render_biomass(reconstructed_map)
+            average_biomass, encoded_image, bounds, density_range = render_biomass(reconstructed_map, polygon, grid)
 
             return JSONResponse({
                 "biomass": average_biomass,
                 "raster_map": encoded_image,
+                "raster_bounds": bounds,
+                "density_range": density_range,
                 "message": "Prediction successful"
             })
 

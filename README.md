@@ -75,13 +75,20 @@ A modern web application built with Next.js, featuring authentication, database 
    NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key
    SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
 
-   # Email
+   # Email (server-side SMTP)
    SMTP_HOST=your_smtp_host
    SMTP_PORT=your_smtp_port
    SMTP_USER=your_smtp_user
    SMTP_PASSWORD=your_smtp_password
    SMTP_FROM=your_smtp_from_email
    ```
+
+   For the biomass report, use implicit TLS on port 465 or STARTTLS on port
+   587. Older local configurations can use the equivalent `EMAIL_HOST`,
+   `EMAIL_PORT`, `EMAIL_USER`, `EMAIL_PASS`, and `EMAIL_FROM` variables.
+   If using Gmail with SMTP password authentication, use a Google app password.
+   Put local credential overrides in an ignored environment file and restart
+   the frontend to apply them.
 
 4. Run the development server:
    ```bash
