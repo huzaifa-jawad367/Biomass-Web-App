@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
 import BiomassReportPreview from "./BiomassReportPreview";
+import DensityLegend from "./DensityLegend";
 import { loadGoogleMaps } from "../lib/googleMaps";
 
 const areaLimit = 2;
@@ -86,7 +87,8 @@ export default function DrawingMap({ initialSurvey }) {
           biomass: data.biomass,
           imageUrl: data.imageUrl,
           bounds,
-          range: Number.isFinite(data.densityRange?.min) ? data.densityRange : null,
+          range: Number.isFinite(data.densityRange?.min) && Number.isFinite(data.densityRange?.max)
+            ? data.densityRange : null,
           metrics: Number.isFinite(data.reportMetrics?.imageryYear) ? data.reportMetrics : null,
           verifiedPrediction: data.verifiedPrediction === true,
         },
@@ -279,7 +281,7 @@ export default function DrawingMap({ initialSurvey }) {
       const report = await readResponse(await fetch("/api/biomass-report", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(facts),
+        body: JSON.stringify(area.savedId ? { surveyId: area.savedId } : { predictionId: area.result.predictionId }),
       }));
       setPreview({ ...draft, report });
     } catch (failure) {
@@ -309,10 +311,7 @@ export default function DrawingMap({ initialSurvey }) {
         {overlayVisible && !drawingMode && area?.result?.range && (
           <div className="pointer-events-none absolute bottom-9 left-3 rounded bg-slate-950/85 px-3 py-2 text-xs text-white">
             <p>Biomass density (t/ha)</p>
-            <div className="my-1.5 h-2 w-32 rounded" style={{ background: "linear-gradient(to right, #000080, #00e0ff, #ffff00, #800000)" }} />
-            <div className="flex justify-between">
-              <span>{density(area.result.range.min)}</span><span>{density(area.result.range.max)}</span>
-            </div>
+            <DensityLegend range={area.result.range} barClassName="my-1.5 h-2 w-32 rounded" />
           </div>
         )}
       </div>
@@ -338,7 +337,7 @@ export default function DrawingMap({ initialSurvey }) {
               <Button size="sm" variant="outline" disabled={Boolean(operation) || !area.result || Boolean(area.savedId)} onClick={save}>
                 {area.savedId ? "Saved" : operation === "saving" ? "Saving…" : "Save survey"}
               </Button>
-              <Button size="sm" disabled={Boolean(operation) || !area.result} onClick={generateReport}
+              <Button size="sm" disabled={Boolean(operation) || !(area.result?.predictionId || area.result?.verifiedPrediction)} onClick={generateReport}
                 className="bg-emerald-700 text-white hover:bg-emerald-800">
                 {preview?.result === area.result && preview?.report ? "View report" : "Generate report"}
               </Button>
@@ -348,7 +347,7 @@ export default function DrawingMap({ initialSurvey }) {
             </div>
           )}
           {area?.savedId && !(area.result?.predictionId || area.result?.verifiedPrediction) && (
-            <p className="text-sm">Recalculate this survey to email a verified heatmap.</p>
+            <p className="text-sm">Recalculate this survey to generate or email a verified report.</p>
           )}
         </section>
       )}

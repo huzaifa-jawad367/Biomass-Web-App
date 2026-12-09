@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import DensityLegend from "./DensityLegend";
 import {
   Dialog,
   DialogContent,
@@ -26,8 +27,8 @@ export default function BiomassReportPreview({ open, onOpenChange, preview }) {
   const report = preview?.report;
   const facts = report?.facts ?? preview?.facts;
   const { metrics, range } = facts ?? {};
-  const modelLabel = report?.source === "openai" ? "OpenAI interpretation"
-    : report?.source === "local" ? "Local model interpretation" : "Template interpretation";
+  const modelLabel = report?.source === "openai" ? "OpenAI selected this interpretation"
+    : report?.source === "local" ? "Local model selected this interpretation" : "Template interpretation";
   const imageUrl = preview?.result.imageUrl;
   const hasHeatmap = imageUrl?.startsWith("data:image/png;base64,");
 
@@ -65,20 +66,11 @@ export default function BiomassReportPreview({ open, onOpenChange, preview }) {
                 <figcaption className="space-y-2 px-4 py-3 text-sm">
                   <p className="font-medium">Modeled density (t/ha)</p>
                   {range ? (
-                    <>
-                      <div aria-hidden="true" className="h-2 rounded-full" style={{
-                        background: range.min === range.max
-                          ? "#000080"
-                          : "linear-gradient(to right, #000080, #00e0ff, #ffff00, #800000)",
-                      }} />
-                      <div className="flex justify-between tabular-nums">
-                        <span>Min {density(range.min)}</span><span>Max {density(range.max)}</span>
-                      </div>
-                    </>
+                    <DensityLegend range={range} barClassName="h-2 rounded-full" showLabels />
                   ) : <p className="text-slate-600">The density range was not stored with this result.</p>}
                   {metrics && (
                     <p className="text-slate-600">
-                      {count.format(metrics.validPixels)} of {count.format(metrics.parcelPixels)} parcel pixels contributed to the estimate.
+                      {count.format(metrics.validPixels)} of {count.format(metrics.parcelPixels)} parcel pixels have a model estimate.
                     </p>
                   )}
                 </figcaption>
@@ -91,7 +83,7 @@ export default function BiomassReportPreview({ open, onOpenChange, preview }) {
                   <>
                     <p className="mt-3 text-sm leading-6 text-slate-700">{report.interpretation}</p>
                     <p className="mt-4 text-xs font-medium text-slate-500">{modelLabel}</p>
-                    {report.fallback && <p className="mt-1 text-xs text-slate-500">The configured model was unavailable, so this report uses the template.</p>}
+                    {report.fallback && <p className="mt-1 text-xs text-slate-500">The template was used because model selection was unavailable.</p>}
                   </>
                 ) : <p className="mt-3 text-sm text-slate-600" role="status">Preparing the interpretation…</p>}
               </section>

@@ -3,8 +3,7 @@ function normalizeRange(range) {
   return { min: range.min, max: range.max };
 }
 
-export function normalizeReportMetrics(metrics, range) {
-  const bounds = normalizeRange(range);
+function normalizeReportMetrics(metrics, bounds) {
   if (!metrics || !bounds) return null;
   const { imageryYear, medianDensity, validPixels, parcelPixels } = metrics;
   if (!Number.isInteger(imageryYear) || imageryYear < 2014 || imageryYear > new Date().getUTCFullYear() ||
@@ -22,29 +21,31 @@ export function normalizeReportFacts(input) {
   return { area: input.area, meanDensity: input.meanDensity, range, metrics };
 }
 
-function templateInterpretation({ range }) {
-  if (!range) return "The mean summarizes the selected area. This saved result has no density range, so it cannot describe differences across the parcel.";
-  if (range.min === range.max) return "The model returned the same density for every included pixel. The heatmap therefore shows a uniform estimate across the modeled area.";
-  return "The model estimates different biomass densities across the selected area. Use the heatmap and its legend to compare modeled values. The mean summarizes the parcel and can hide variation within it.";
+function interpretationOptions({ range }) {
+  if (!range) return [
+    "The mean summarizes the selected area. This saved result has no density range, so it cannot describe differences across the parcel.",
+    "The mean represents the selected parcel as a whole. This result does not include a range of modeled densities.",
+  ];
+  if (range.min === range.max) return [
+    "The model returned the same density for every included pixel. The heatmap therefore shows a uniform estimate across the modeled area.",
+    "The included pixels all have the same modeled biomass density. The heatmap displays that uniform estimate.",
+  ];
+  return [
+    "The model estimates different biomass densities across the selected area. Use the heatmap and its legend to compare modeled values. The mean summarizes the parcel and can hide variation within it.",
+    "The heatmap shows modeled variation within the parcel. The mean describes the parcel as a whole.",
+  ];
 }
 
-const instructions = [
-  "Explain an aboveground biomass estimate for a reader unfamiliar with remote sensing.",
-  "Write two or three short sentences of plain language in the interpretation field.",
-  "Use only the supplied facts. The separate report already displays all numbers: do not repeat them or give new numbers.",
-  "Describe modeled variation only when the range varies. You have no spatial information: do not name locations, directions, species, individual trees, or causes.",
-  "Never imply field validation, measured biomass, carbon stocks, or change over time. No headings, markup, or lists.",
-].join(" ");
+const instructions = "Select one interpretation from the supplied schema for this aboveground biomass estimate. Return the chosen text exactly as provided.";
 
-const schema = {
-  type: "object",
-  properties: { interpretation: { type: "string" } },
-  required: ["interpretation"],
-  additionalProperties: false,
-};
+export function getInterpretationProvider(env = process.env) {
+  const provider = env.BIOMASS_REPORT_PROVIDER;
+  if (provider === "local" || (provider === "openai" && env.OPENAI_API_KEY)) return provider;
+  return "template";
+}
 
 function configuration(env) {
-  const provider = env.BIOMASS_REPORT_PROVIDER || (env.OPENAI_API_KEY ? "openai" : "template");
+  const provider = getInterpretationProvider(env);
   if (provider === "local") {
     return {
       provider,
@@ -63,8 +64,13 @@ function configuration(env) {
   return { provider: "template" };
 }
 
-async function generateInterpretation(config, facts, request) {
-  if (config.provider === "openai" && !config.key) throw new Error("missing provider credentials");
+async function generateInterpretation(config, facts, options, request) {
+  const schema = {
+    type: "object",
+    properties: { interpretation: { type: "string", enum: options } },
+    required: ["interpretation"],
+    additionalProperties: false,
+  };
   const input = JSON.stringify(facts);
   const body = config.provider === "openai"
     ? {
@@ -93,25 +99,30 @@ async function generateInterpretation(config, facts, request) {
         .find(item => item?.type === "output_text")?.text
     : data.choices?.[0]?.message?.content;
   const interpretation = JSON.parse(content).interpretation?.trim();
-  if (typeof interpretation !== "string" || interpretation.length < 30 ||
-      interpretation.length > 650 || /[\d<>\r\n]/.test(interpretation)) {
+  if (!options.includes(interpretation)) {
     throw new Error("invalid provider report");
   }
   return interpretation;
 }
 
-export async function createBiomassReport(facts, { env = process.env, request = fetch } = {}) {
+export async function createBiomassReport(facts, {
+  env = process.env, request = fetch, allowProvider = true,
+} = {}) {
   const config = configuration(env);
+  const options = interpretationOptions(facts);
   const template = {
     facts,
-    interpretation: templateInterpretation(facts),
+    interpretation: options[0],
     source: "template",
     fallback: false,
   };
-  if (config.provider === "template") return template;
+  if (config.provider === "template") {
+    return env.BIOMASS_REPORT_PROVIDER === "openai" ? { ...template, fallback: true } : template;
+  }
+  if (!allowProvider) return { ...template, fallback: true };
 
   try {
-    const interpretation = await generateInterpretation(config, facts, request);
+    const interpretation = await generateInterpretation(config, facts, options, request);
     return { ...template, interpretation, source: config.provider };
   } catch {
     return { ...template, fallback: true };

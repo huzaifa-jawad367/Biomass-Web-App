@@ -33,7 +33,7 @@ test("works without a key or provider request", async () => {
 test("OpenAI gets only summary facts and cannot overwrite numerical fields", async () => {
   let sentFacts;
   const report = await createBiomassReport(facts, {
-    env: { OPENAI_API_KEY: "placeholder" },
+    env: { BIOMASS_REPORT_PROVIDER: "openai", OPENAI_API_KEY: "placeholder" },
     request: async (url, options) => {
       assert.equal(url, "https://api.openai.com/v1/responses");
       const request = JSON.parse(options.body);
@@ -71,10 +71,42 @@ test("the local provider uses its own endpoint and rejects added numbers", async
 
 test("a provider outage keeps the report available and identifies template use", async () => {
   const report = await createBiomassReport(facts, {
-    env: { OPENAI_API_KEY: "placeholder" },
+    env: { BIOMASS_REPORT_PROVIDER: "openai", OPENAI_API_KEY: "placeholder" },
     request: async () => new Response(null, { status: 503 }),
   });
   assert.equal(report.source, "template");
   assert.equal(report.fallback, true);
   assert.equal(report.facts, facts);
+});
+
+test("having an OpenAI key alone does not enable provider calls", async () => {
+  let called = false;
+  const report = await createBiomassReport(facts, {
+    env: { OPENAI_API_KEY: "placeholder" },
+    request: async () => { called = true; },
+  });
+  assert.equal(called, false);
+  assert.equal(report.source, "template");
+});
+
+test("rejects fluent claims about unsupported species and field measurements", async () => {
+  const content = JSON.stringify({ interpretation: "Field measurements confirmed the presence of spruce across the parcel." });
+  const report = await createBiomassReport(facts, {
+    env: { BIOMASS_REPORT_PROVIDER: "local" },
+    request: async () => Response.json({ choices: [{ message: { content } }] }),
+  });
+  assert.equal(report.source, "template");
+  assert.equal(report.fallback, true);
+  assert.doesNotMatch(report.interpretation, /spruce|field measurements/);
+});
+
+test("uses the template without a provider call when the quota is unavailable", async () => {
+  let called = false;
+  const report = await createBiomassReport(facts, {
+    env: { BIOMASS_REPORT_PROVIDER: "local" }, allowProvider: false,
+    request: async () => { called = true; },
+  });
+  assert.equal(called, false);
+  assert.equal(report.source, "template");
+  assert.equal(report.fallback, true);
 });
