@@ -3,8 +3,7 @@ function normalizeRange(range) {
   return { min: range.min, max: range.max };
 }
 
-export function normalizeReportMetrics(metrics, range) {
-  const bounds = normalizeRange(range);
+function normalizeReportMetrics(metrics, bounds) {
   if (!metrics || !bounds) return null;
   const { imageryYear, medianDensity, validPixels, parcelPixels } = metrics;
   if (!Number.isInteger(imageryYear) || imageryYear < 2014 || imageryYear > new Date().getUTCFullYear() ||

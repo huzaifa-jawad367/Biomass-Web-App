@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import DensityLegend from "./DensityLegend";
 import {
   Dialog,
   DialogContent,
@@ -65,16 +66,7 @@ export default function BiomassReportPreview({ open, onOpenChange, preview }) {
                 <figcaption className="space-y-2 px-4 py-3 text-sm">
                   <p className="font-medium">Modeled density (t/ha)</p>
                   {range ? (
-                    <>
-                      <div aria-hidden="true" className="h-2 rounded-full" style={{
-                        background: range.min === range.max
-                          ? "#000080"
-                          : "linear-gradient(to right, #000080, #00e0ff, #ffff00, #800000)",
-                      }} />
-                      <div className="flex justify-between tabular-nums">
-                        <span>Min {density(range.min)}</span><span>Max {density(range.max)}</span>
-                      </div>
-                    </>
+                    <DensityLegend range={range} barClassName="h-2 rounded-full" showLabels />
                   ) : <p className="text-slate-600">The density range was not stored with this result.</p>}
                   {metrics && (
                     <p className="text-slate-600">
