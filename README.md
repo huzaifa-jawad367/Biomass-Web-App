@@ -36,108 +36,25 @@ A modern web application built with Next.js, featuring authentication, database 
 
 [![Watch the video](https://img.youtube.com/vi/HZ9t7hmjr74/0.jpg)](https://youtu.be/HZ9t7hmjr74)
 
-## Getting Started
+## Local setup (including macOS)
 
-### Prerequisites
-
-- Node.js (Latest LTS version recommended)
-- npm or yarn
-- MongoDB database
-- Supabase account
-- Clerk account
-
-### Installation
-
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/huzaifa-jawad367/Biomass-Web-App.git
-   cd Biomass-Web-App
-   ```
-
-2. Install dependencies:
-   ```bash
-   cd frontend
-   npm install
-   ```
-
-3. Set up environment variables:
-   Create a `.env.local` file in the frontend directory with the following variables:
-   ```
-   # Authentication
-   NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=your_clerk_publishable_key
-   CLERK_SECRET_KEY=your_clerk_secret_key
-   NEXTAUTH_SECRET=your_nextauth_secret
-   NEXTAUTH_URL=http://localhost:3000
-
-   # Database
-   MONGODB_URI=your_mongodb_uri
-   NEXT_PUBLIC_SUPABASE_URL=your_supabase_url
-   NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key
-   SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key
-
-   # Email (server-side SMTP)
-   SMTP_HOST=your_smtp_host
-   SMTP_PORT=your_smtp_port
-   SMTP_USER=your_smtp_user
-   SMTP_PASSWORD=your_smtp_password
-   SMTP_FROM=your_smtp_from_email
-   ```
-
-   For the biomass report, use implicit TLS on port 465 or STARTTLS on port
-   587. Older local configurations can use the equivalent `EMAIL_HOST`,
-   `EMAIL_PORT`, `EMAIL_USER`, `EMAIL_PASS`, and `EMAIL_FROM` variables.
-   If using Gmail with SMTP password authentication, use a Google app password.
-   Put local credential overrides in an ignored environment file and restart
-   the frontend to apply them.
-
-   Biomass reports use a built-in interpretation template by default when no
-   language model is configured. To enable OpenAI, set these in the frontend's
-   ignored `.env.development.local` file and restart Next.js:
-
-   ```env
-   BIOMASS_REPORT_PROVIDER=openai
-   OPENAI_API_KEY=your_server_side_key
-   BIOMASS_REPORT_MODEL=gpt-4.1-mini
-   ```
-
-   For a lightweight local model, run an OpenAI-compatible chat server, such
-   as Ollama with `ollama pull qwen2.5:3b`, and use:
-
-   ```env
-   BIOMASS_REPORT_PROVIDER=local
-   BIOMASS_REPORT_LOCAL_BASE_URL=http://127.0.0.1:11434/v1
-   BIOMASS_REPORT_MODEL=qwen2.5:3b
-   ```
-
-   To force the built-in template, set `BIOMASS_REPORT_PROVIDER=template`.
-   Only numerical summary facts go to the configured model. The parcel
-   coordinates and heatmap are not sent. The preview uses the template if the
-   model is unavailable or returns an unusable answer.
-
-4. Run the development server:
-   ```bash
-   npm run dev
-   ```
-
-5. Open [http://localhost:3000](http://localhost:3000) in your browser.
-
-## Run on a Mac
-
-Install Node.js 22 LTS, then run:
+Install Node.js 22, then run:
 
 ```bash
 git clone https://github.com/huzaifa-jawad367/Biomass-Web-App.git
 cd Biomass-Web-App/frontend
 cp .env.example .env.local
 npm ci
-npm run dev
 ```
 
-Fill in `.env.local` with your Supabase and Google Maps configuration before
-starting the app. Transfer private credentials separately from your Windows
-machine; local environment files are deliberately excluded from Git. Open
-http://localhost:3000. If you already cloned the repository, run `git pull`
-from the repository directory instead of cloning again.
+Use `frontend/.env.example` as the configuration checklist. Fill in
+`.env.local` with your Supabase, Clerk and Google Maps settings, plus
+MongoDB and SMTP for features that need them. Keep private values in ignored
+environment files. Run `npm run dev` and open http://localhost:3000.
+
+For SMTP use implicit TLS on port 465 or STARTTLS on port 587. Existing
+`EMAIL_*` values are supported as aliases for the biomass report. If you use
+Gmail with password authentication, use a Google app password.
 
 Prediction also needs the Python API. The model weights and Earth Engine
 credentials are not included in Git. Copy
@@ -191,9 +108,14 @@ with at most two starts per user and six total per rolling minute. Use a
 shared limiter before increasing the worker or replica count. The frontend
 waits up to 270 seconds for the Python response.
 
-Environment files were previously tracked. Removing them from the latest
-revision does not remove older copies from Git history; rotate the credentials
-that appeared there.
+## Rotate credentials exposed in Git history
+
+Older revisions contained private environment values. At each affected
+provider, verify whether the old credential has already been revoked. Rotate
+any still-active database, email or Clerk secrets and any other active private
+keys from those revisions. Put the replacements in Vercel and local secrets,
+redeploy, and verify the dependent services with the replacement credentials.
+Record the provider's revocation confirmation without including the values.
 
 ## Legacy survey ownership
 
@@ -208,6 +130,13 @@ specific document. Leave unverifiable documents inaccessible. The deployment
 does not migrate or delete legacy data automatically.
 
 ## Biomass report delivery
+
+The report preview uses an owned, verified result and a deterministic
+interpretation by default. Optional OpenAI and local provider settings are in
+`frontend/.env.example`. An enabled provider receives only summary facts and
+can select from approved text for those facts. The app falls back to the
+template when generation fails or exceeds the daily model budget of ten
+requests per user and 100 per project.
 
 Report email accepts an owned prediction or saved survey ID. The server uses
 stored prediction data to assemble the message and only sends it to the signed-in
