@@ -25,3 +25,8 @@ export async function reserveReportSend(userId) {
   const day = Math.floor(Date.now() / DAY_MS);
   return await takeSlot(`user:${userId}`, 5, day) && await takeSlot("global", 50, day);
 }
+
+export async function reserveModelInterpretation(userId) {
+  const day = Math.floor(Date.now() / DAY_MS);
+  return await takeSlot(`model:user:${userId}`, 10, day) && await takeSlot("model:global", 100, day);
+}

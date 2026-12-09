@@ -279,7 +279,7 @@ export default function DrawingMap({ initialSurvey }) {
       const report = await readResponse(await fetch("/api/biomass-report", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(facts),
+        body: JSON.stringify(area.savedId ? { surveyId: area.savedId } : { predictionId: area.result.predictionId }),
       }));
       setPreview({ ...draft, report });
     } catch (failure) {
@@ -338,7 +338,7 @@ export default function DrawingMap({ initialSurvey }) {
               <Button size="sm" variant="outline" disabled={Boolean(operation) || !area.result || Boolean(area.savedId)} onClick={save}>
                 {area.savedId ? "Saved" : operation === "saving" ? "Saving…" : "Save survey"}
               </Button>
-              <Button size="sm" disabled={Boolean(operation) || !area.result} onClick={generateReport}
+              <Button size="sm" disabled={Boolean(operation) || !(area.result?.predictionId || area.result?.verifiedPrediction)} onClick={generateReport}
                 className="bg-emerald-700 text-white hover:bg-emerald-800">
                 {preview?.result === area.result && preview?.report ? "View report" : "Generate report"}
               </Button>
@@ -348,7 +348,7 @@ export default function DrawingMap({ initialSurvey }) {
             </div>
           )}
           {area?.savedId && !(area.result?.predictionId || area.result?.verifiedPrediction) && (
-            <p className="text-sm">Recalculate this survey to email a verified heatmap.</p>
+            <p className="text-sm">Recalculate this survey to generate or email a verified report.</p>
           )}
         </section>
       )}
