@@ -78,7 +78,7 @@ export default function BiomassReportPreview({ open, onOpenChange, preview }) {
                   ) : <p className="text-slate-600">The density range was not stored with this result.</p>}
                   {metrics && (
                     <p className="text-slate-600">
-                      {count.format(metrics.validPixels)} of {count.format(metrics.parcelPixels)} parcel pixels contributed to the estimate.
+                      {count.format(metrics.validPixels)} of {count.format(metrics.parcelPixels)} parcel pixels have a model estimate.
                     </p>
                   )}
                 </figcaption>
