@@ -197,7 +197,8 @@ export default function DrawingMap({ initialSurvey }) {
     setError(null);
     const ring = area.coordinates.map(({ lat, lng }) => [lng, lat]);
     try {
-      const prediction = await readResponse(await fetch("http://127.0.0.1:8000/predict", {
+      const apiBaseUrl = (process.env.NEXT_PUBLIC_BIOMASS_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
+      const prediction = await readResponse(await fetch(`${apiBaseUrl}/predict`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ coordinates: [[...ring, ring[0]]] }),

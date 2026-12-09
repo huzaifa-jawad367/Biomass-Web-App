@@ -1,4 +1,4 @@
-﻿# Web Portal
+# Web Portal
 
 A modern web application built with Next.js, featuring authentication, database integration, and a beautiful UI.
 
@@ -50,8 +50,8 @@ A modern web application built with Next.js, featuring authentication, database 
 
 1. Clone the repository:
    ```bash
-   git clone [repository-url]
-   cd web-portal
+   git clone https://github.com/huzaifa-jawad367/Biomass-Web-App.git
+   cd Biomass-Web-App
    ```
 
 2. Install dependencies:
@@ -121,7 +121,73 @@ A modern web application built with Next.js, featuring authentication, database 
 
 5. Open [http://localhost:3000](http://localhost:3000) in your browser.
 
-## Available Scripts
+## Run on a Mac
+
+Install Node.js 22 LTS, then run:
+
+```bash
+git clone https://github.com/huzaifa-jawad367/Biomass-Web-App.git
+cd Biomass-Web-App/frontend
+cp .env.example .env.local
+npm ci
+npm run dev
+```
+
+Fill in `.env.local` with your Supabase and Google Maps configuration before
+starting the app. Transfer private credentials separately from your Windows
+machine; local environment files are deliberately excluded from Git. Open
+http://localhost:3000. If you already cloned the repository, run `git pull`
+from the repository directory instead of cloning again.
+
+Prediction also needs the Python API. The model weights and Earth Engine
+credentials are not included in Git. Copy
+`backend/models/biomassters-efficientnetv2-l-weights.pth` (about 526 MB) from
+your Windows machine into the same directory on your Mac. Use Python 3.10
+for the pinned PyTorch 1.13 dependencies:
+
+```bash
+cd ../backend
+python3.10 -m venv .venv
+source .venv/bin/activate
+pip install -r api_requirements.txt
+earthengine authenticate
+export EARTH_ENGINE_PROJECT=your-google-cloud-project-id
+python app.py
+```
+
+The API defaults to http://127.0.0.1:8000. The original dependencies target
+older Linux/CUDA systems; installing the pinned packages on Apple Silicon
+may need platform-specific adjustments. Mac inference has not been verified.
+
+## Deploy the frontend to Vercel
+
+Import this GitHub repository into Vercel, select `frontend` as the root
+directory, and choose the Next.js preset. Set production environment variables
+using `frontend/.env.example` as a checklist. The required Supabase URL and
+anonymous key must be present during the build. Configure the Google Maps
+key to allow the deployed domain, and add the deployed URL to Supabase Auth's
+site URL and redirect allowlist.
+
+Alternatively, from `frontend`:
+
+```bash
+npx vercel login
+npx vercel --prod
+```
+
+Set `NEXT_PUBLIC_BIOMASS_API_URL` to a separately hosted **HTTPS** Python API
+and redeploy. A hosted frontend cannot access the Windows machine's localhost.
+Leaving the local default requires a Python API on each visitor's computer,
+and browsers may block that request from an HTTPS page. The Python/PyTorch
+model does not run inside this frontend deployment. Email and database
+features need their corresponding production credentials. Use
+`BIOMASS_REPORT_PROVIDER=template` unless a production report provider is set.
+
+Environment files were previously tracked. Removing them from the latest
+revision does not remove older copies from Git history; rotate the credentials
+that appeared there.
+
+## Frontend scripts
 
 - `npm run dev` - Start development server
 - `npm run build` - Build for production
