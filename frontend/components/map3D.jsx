@@ -1,6 +1,7 @@
 ﻿"use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Image from "next/image";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
 import BiomassReportPreview from "./BiomassReportPreview";
@@ -86,6 +87,7 @@ export default function DrawingMap({ initialSurvey }) {
         result: {
           biomass: data.biomass,
           imageUrl: data.imageUrl,
+          nativeRasterUrl: data.nativeRasterUrl,
           bounds,
           range: Number.isFinite(data.densityRange?.min) && Number.isFinite(data.densityRange?.max)
             ? data.densityRange : null,
@@ -94,7 +96,7 @@ export default function DrawingMap({ initialSurvey }) {
         },
         savedId: data._id,
       });
-      setOverlayVisible(Boolean(bounds));
+      setOverlayVisible(Boolean(bounds && !data.nativeRasterUrl));
       if (zoom) {
         const bounds = new maps.LatLngBounds();
         for (const point of data.coordinates) bounds.extend(point);
@@ -205,7 +207,7 @@ export default function DrawingMap({ initialSurvey }) {
         body: JSON.stringify({ coordinates: area.coordinates }),
       }));
       if (!prediction.raster_bounds || !prediction.raster_map || !Number.isFinite(prediction.biomass)) {
-        throw new Error("The prediction server did not return a georeferenced heatmap.");
+        throw new Error("The prediction server did not return a georeferenced raster.");
       }
       setArea({
         ...area, size: prediction.area_km2, savedId: null,
@@ -213,12 +215,13 @@ export default function DrawingMap({ initialSurvey }) {
           predictionId: prediction.predictionId,
           biomass: prediction.biomass,
           imageUrl: "data:image/png;base64," + prediction.raster_map,
+          nativeRasterUrl: prediction.native_raster ? "data:image/png;base64," + prediction.native_raster : null,
           bounds: prediction.raster_bounds,
           range: prediction.density_range,
           metrics: prediction.report_metrics ?? null,
         },
       });
-      setOverlayVisible(true);
+      setOverlayVisible(!prediction.native_raster);
     } catch (failure) {
       setError(failure.message === "Failed to fetch"
         ? "Could not reach the prediction service."
@@ -311,7 +314,8 @@ export default function DrawingMap({ initialSurvey }) {
         {overlayVisible && !drawingMode && area?.result?.range && (
           <div className="pointer-events-none absolute bottom-9 left-3 rounded bg-slate-950/85 px-3 py-2 text-xs text-white">
             <p>Biomass density (t/ha)</p>
-            <DensityLegend range={area.result.range} barClassName="my-1.5 h-2 w-32 rounded" />
+            <DensityLegend range={area.result.range} barClassName="my-1.5 h-2 w-32 rounded"
+              viridis={Boolean(area.result.nativeRasterUrl)} />
           </div>
         )}
       </div>
@@ -321,8 +325,20 @@ export default function DrawingMap({ initialSurvey }) {
           {area && <p className="font-semibold">Selected area: {area.size.toFixed(4)} km²</p>}
           {operation === "opening" && <p role="status">Loading saved survey…</p>}
           {operation === "calculating" && <p role="status">Downloading satellite imagery and estimating biomass…</p>}
+          {area?.result?.nativeRasterUrl && (
+            <figure className="max-w-sm space-y-2">
+              <div className="relative aspect-square w-full">
+                <Image src={area.result.nativeRasterUrl} alt="Per-pixel biomass density raster" fill
+                  unoptimized className="object-contain [image-rendering:pixelated]" />
+              </div>
+              <figcaption className="text-sm">
+                <p>Biomass density (t/ha)</p>
+                {area.result.range && <DensityLegend range={area.result.range} barClassName="my-1.5 h-2 rounded" viridis />}
+              </figcaption>
+            </figure>
+          )}
           {area?.result && <p>Mean biomass density: {density(area.result.biomass)} t/ha</p>}
-          {area?.result && !area.result.bounds && <p className="text-sm">This survey was saved without map bounds. Recalculate to place its heatmap on the map.</p>}
+          {area?.result && !area.result.bounds && <p className="text-sm">Recalculate this survey to display its raster on the map.</p>}
           {error && <p role="alert" className="text-red-700">{error}</p>}
           {area && (
             <div className="flex flex-wrap gap-2">
@@ -331,7 +347,7 @@ export default function DrawingMap({ initialSurvey }) {
               </Button>
               {area.result?.bounds && (
                 <Button size="sm" variant="outline" onClick={() => setOverlayVisible(!overlayVisible)}>
-                  {overlayVisible ? "Hide heatmap" : "Show heatmap"}
+                  {overlayVisible ? "Hide map overlay" : "Show map overlay"}
                 </Button>
               )}
               <Button size="sm" variant="outline" disabled={Boolean(operation) || !area.result || Boolean(area.savedId)} onClick={save}>

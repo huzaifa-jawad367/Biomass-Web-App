@@ -18,7 +18,7 @@ import base64
 import rasterio
 from rasterio.features import geometry_mask
 from rasterio.transform import array_bounds
-from rasterio.warp import calculate_default_transform, reproject, transform_bounds, transform_geom
+from rasterio.warp import Resampling, calculate_default_transform, reproject, transform_bounds, transform_geom
 from prediction_guard import (
     read_prediction_request, reserve_prediction, validate_polygon, validate_raster_size,
 )
@@ -179,8 +179,21 @@ def predict_map(frames, missing_months, batch_size):
     return biomass
 
 
+def encode_density_raster(biomass, valid, minimum, maximum):
+    normalized = np.zeros(biomass.shape, dtype=np.uint8)
+    if maximum > minimum:
+        normalized[valid] = np.rint((biomass[valid] - minimum) / (maximum - minimum) * 255).astype(np.uint8)
+    colors = cv2.applyColorMap(normalized, cv2.COLORMAP_VIRIDIS)
+    image = cv2.cvtColor(colors, cv2.COLOR_BGR2BGRA)
+    image[..., 3] = valid.astype(np.uint8) * 255
+    success, png_buffer = cv2.imencode(".png", image)
+    if not success:
+        raise RuntimeError("Could not encode the biomass raster as PNG.")
+    return base64.b64encode(png_buffer).decode("ascii")
+
+
 def render_biomass(reconstructed_map, coordinates, grid):
-    # Use the magnitude of each prediction for both statistics and the heatmap.
+    # Use the magnitude of each prediction for both statistics and raster colors.
     biomass_map = np.abs(reconstructed_map)
     crs, affine, bounds, shape = grid
     polygon = transform_geom("EPSG:4326", crs, {"type": "Polygon", "coordinates": coordinates})
@@ -200,24 +213,16 @@ def render_biomass(reconstructed_map, coordinates, grid):
         source=np.where(valid, biomass_map, np.nan), destination=overlay,
         src_transform=affine, src_crs=crs, src_nodata=np.nan,
         dst_transform=overlay_affine, dst_crs=mercator, dst_nodata=np.nan,
+        resampling=Resampling.nearest,
     )
     overlay_valid = np.isfinite(overlay)
-    if not overlay_valid.any():
-        raise PredictionUnavailable("The selected area is too small to display a biomass map.")
-    normalized = np.zeros(overlay.shape, dtype=np.uint8)
-    if maximum > minimum:
-        normalized[overlay_valid] = ((overlay[overlay_valid] - minimum) / (maximum - minimum) * 255).astype(np.uint8)
-    colors = cv2.applyColorMap(normalized, cv2.COLORMAP_JET)
-    image = cv2.cvtColor(colors, cv2.COLOR_BGR2BGRA)
-    image[..., 3] = overlay_valid.astype(np.uint8) * 255
-    success, png_buffer = cv2.imencode(".png", image)
-    if not success:
-        raise RuntimeError("Could not encode the biomass map as PNG.")
     west, south, east, north = transform_bounds(
         mercator, "EPSG:4326", *array_bounds(height, width, overlay_affine)
     )
     return (
-        float(values.mean()), base64.b64encode(png_buffer).decode("ascii"),
+        float(values.mean()),
+        encode_density_raster(biomass_map, valid, minimum, maximum),
+        encode_density_raster(overlay, overlay_valid, minimum, maximum),
         {"west": west, "south": south, "east": east, "north": north},
         {"min": float(minimum), "max": float(maximum)},
         {
@@ -240,7 +245,7 @@ def predict_biomass(prediction_request=Depends(read_prediction_request)):
         with reserve_prediction(user_id), tempfile.TemporaryDirectory() as temp_dir:
             frames, missing_months, grid = get_monthly_images(polygon, temp_dir)
             reconstructed_map = predict_map(frames, missing_months, batch_size=2)
-            average_biomass, encoded_image, bounds, density_range, report_metrics = render_biomass(
+            average_biomass, native_raster, encoded_image, bounds, density_range, report_metrics = render_biomass(
                 reconstructed_map, polygon, grid
             )
 
@@ -248,6 +253,7 @@ def predict_biomass(prediction_request=Depends(read_prediction_request)):
                 "biomass": average_biomass,
                 "area_km2": area_km2,
                 "raster_map": encoded_image,
+                "native_raster": native_raster,
                 "raster_bounds": bounds,
                 "density_range": density_range,
                 "report_metrics": report_metrics,

@@ -66,7 +66,8 @@ export async function POST(request) {
   } catch {
     return failure("Could not load the report. Try again later.", 503);
   }
-  const { area, biomass, coordinates, imageUrl } = report;
+  const { area, biomass, coordinates } = report;
+  const imageUrl = report.nativeRasterUrl ?? report.imageUrl;
   if (!imageUrl?.startsWith(pngPrefix) || imageUrl.length > pngPrefix.length + Math.ceil(maxImageBytes / 3) * 4) {
     return failure("The report does not contain a usable PNG image.", 400);
   }
@@ -94,9 +95,9 @@ export async function POST(request) {
         "Selected coordinates:",
         ...coordinates.map(({ lat, lng }) => lat.toFixed(6) + ", " + lng.toFixed(6)),
         "",
-        "The biomass heatmap is attached.",
+        "The biomass raster is attached.",
       ].join("\n"),
-      attachments: [{ filename: "biomass-heatmap.png", content: image, contentType: "image/png" }],
+      attachments: [{ filename: "biomass-raster.png", content: image, contentType: "image/png" }],
     });
     if (!info.accepted.length) return failure("The mail server did not accept the report.", 502);
     return NextResponse.json({ success: true });

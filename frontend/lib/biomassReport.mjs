@@ -27,12 +27,12 @@ function interpretationOptions({ range }) {
     "The mean represents the selected parcel as a whole. This result does not include a range of modeled densities.",
   ];
   if (range.min === range.max) return [
-    "The model returned the same density for every included pixel. The heatmap therefore shows a uniform estimate across the modeled area.",
-    "The included pixels all have the same modeled biomass density. The heatmap displays that uniform estimate.",
+    "The model returned the same density for every included pixel. The biomass raster therefore shows a uniform estimate across the modeled area.",
+    "The included pixels all have the same modeled biomass density. The biomass raster displays that uniform estimate.",
   ];
   return [
-    "The model estimates different biomass densities across the selected area. Use the heatmap and its legend to compare modeled values. The mean summarizes the parcel and can hide variation within it.",
-    "The heatmap shows modeled variation within the parcel. The mean describes the parcel as a whole.",
+    "The model estimates different biomass densities across the selected area. Use the biomass raster and its legend to compare modeled values. The mean summarizes the parcel and can hide variation within it.",
+    "The biomass raster shows modeled variation within the parcel. The mean describes the parcel as a whole.",
   ];
 }
 

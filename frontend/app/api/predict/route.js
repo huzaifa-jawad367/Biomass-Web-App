@@ -63,6 +63,8 @@ export async function POST(request) {
       area: result.area_km2,
       biomass: result.biomass,
       imageUrl: `data:image/png;base64,${result.raster_map}`,
+      nativeRasterUrl: typeof result.native_raster === "string" && result.native_raster
+        ? `data:image/png;base64,${result.native_raster}` : undefined,
       rasterBounds: result.raster_bounds,
       densityRange: result.density_range,
       reportMetrics: result.report_metrics,

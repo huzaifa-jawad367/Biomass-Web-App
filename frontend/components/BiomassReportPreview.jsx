@@ -29,8 +29,9 @@ export default function BiomassReportPreview({ open, onOpenChange, preview }) {
   const { metrics, range } = facts ?? {};
   const modelLabel = report?.source === "openai" ? "OpenAI selected this interpretation"
     : report?.source === "local" ? "Local model selected this interpretation" : "Template interpretation";
-  const imageUrl = preview?.result.imageUrl;
-  const hasHeatmap = imageUrl?.startsWith("data:image/png;base64,");
+  const nativeRasterUrl = preview?.result.nativeRasterUrl;
+  const imageUrl = nativeRasterUrl ?? preview?.result.imageUrl;
+  const hasRaster = imageUrl?.startsWith("data:image/png;base64,");
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -51,22 +52,22 @@ export default function BiomassReportPreview({ open, onOpenChange, preview }) {
             </dl>
             <div className="grid gap-5 md:grid-cols-2">
               <figure className="overflow-hidden rounded-xl border border-slate-200 bg-white">
-                {hasHeatmap ? (
+                {hasRaster ? (
                   <div className="h-56 bg-slate-950 p-5">
                     <div className="relative h-full w-full">
                       <Image src={imageUrl} alt="Modeled biomass density across the selected parcel" fill
-                        unoptimized className="object-contain" />
+                        unoptimized className="object-contain [image-rendering:pixelated]" />
                     </div>
                   </div>
                 ) : (
                   <div className="grid h-56 place-items-center bg-slate-100 p-6 text-center text-sm text-slate-600">
-                    This saved result has no previewable heatmap. Recalculate to generate one.
+                    Recalculate this result to generate a biomass raster.
                   </div>
                 )}
                 <figcaption className="space-y-2 px-4 py-3 text-sm">
                   <p className="font-medium">Modeled density (t/ha)</p>
                   {range ? (
-                    <DensityLegend range={range} barClassName="h-2 rounded-full" showLabels />
+                    <DensityLegend range={range} barClassName="h-2 rounded-full" showLabels viridis={Boolean(nativeRasterUrl)} />
                   ) : <p className="text-slate-600">The density range was not stored with this result.</p>}
                   {metrics && (
                     <p className="text-slate-600">

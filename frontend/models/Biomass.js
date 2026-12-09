@@ -12,6 +12,7 @@ const biomassSchema = new mongoose.Schema({
     type: String,
     required: true,
   },
+  nativeRasterUrl: String,
   biomass: {
     type: Number,
     required: true,
