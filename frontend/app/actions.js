@@ -30,25 +30,13 @@ export const signUpAction = async (formData) => {
   if (error) {
     console.error(error.code + " " + error.message);
     return encodedRedirect("error", "/sign-up", error.message);
-  } else {
-    // Add user to MongoDB User table
-    try {
-      await fetch(`${origin}/api/users`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }), // add more fields if needed
-      });
-    } catch (e) {
-      // Optionally handle error, but don't block sign up
-      console.error("Failed to add user to User table", e);
-    }
-
-    return encodedRedirect(
-      "success",
-      "/sign-up",
-      "Thanks for signing up! Please check your email for a verification link.",
-    );
   }
+
+  return encodedRedirect(
+    "success",
+    "/sign-up",
+    "Thanks for signing up! Please check your email for a verification link.",
+  );
 };
 
 export const signInAction = async (formData) => {

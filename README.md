@@ -152,6 +152,7 @@ source .venv/bin/activate
 pip install -r api_requirements.txt
 earthengine authenticate
 export EARTH_ENGINE_PROJECT=your-google-cloud-project-id
+export BIOMASS_API_TOKEN='<same token as frontend/.env.local>'
 python app.py
 ```
 
@@ -175,17 +176,45 @@ npx vercel login
 npx vercel --prod
 ```
 
-Set `NEXT_PUBLIC_BIOMASS_API_URL` to a separately hosted **HTTPS** Python API
-and redeploy. A hosted frontend cannot access the Windows machine's localhost.
-Leaving the local default requires a Python API on each visitor's computer,
-and browsers may block that request from an HTTPS page. The Python/PyTorch
-model does not run inside this frontend deployment. Email and database
-features need their corresponding production credentials. Use
+Set `BIOMASS_API_URL` on the frontend server to the **HTTPS** origin of the
+separately hosted Python API. Set the same high-entropy `BIOMASS_API_TOKEN`
+of at least 32 characters on both servers. The Next.js route verifies the
+Supabase session before forwarding the request. The token stays on the
+servers. Loopback HTTP is for running both services on the same machine.
+Provision `MONGODB_URI` for prediction storage and survey features. Use
 `BIOMASS_REPORT_PROVIDER=template` unless a production report provider is set.
+
+Run one Python worker and one replica to enforce the prediction service's
+process-wide limits. Put it behind a TLS reverse proxy and keep access to the
+upstream private where possible. The service accepts one prediction at a time,
+with at most two starts per user and six total per rolling minute. Use a
+shared limiter before increasing the worker or replica count. The frontend
+waits up to 270 seconds for the Python response.
 
 Environment files were previously tracked. Removing them from the latest
 revision does not remove older copies from Git history; rotate the credentials
 that appeared there.
+
+## Legacy survey ownership
+
+Survey access uses the Supabase user ID stored in `ownerId`. Documents without
+an owner ID remain in MongoDB and are excluded from user reads and deletes.
+Before restoring a legacy survey, an authorized operator must verify the
+creator from independent trusted evidence, such as an authenticated audit
+event identifying both the survey and user. A matching `userEmail` on the old
+document is insufficient because previous clients could supply that field.
+Record the evidence, then assign only the verified Supabase user ID to that
+specific document. Leave unverifiable documents inaccessible. The deployment
+does not migrate or delete legacy data automatically.
+
+## Biomass report delivery
+
+Report email accepts an owned prediction or saved survey ID. The server uses
+stored prediction data to assemble the message and only sends it to the signed-in
+user's email. Unsaved predictions expire after one hour. A legacy survey can be
+emailed after recalculating it. Send attempts are limited to five per user and
+50 across the project per UTC day through shared MongoDB counters. An attempt
+that reaches the mail provider still counts if delivery fails.
 
 ## Frontend scripts
 
