@@ -20,6 +20,9 @@ const biomassSchema = new mongoose.Schema({
     type: String,
     required: true,
   },
+  rasterBounds: { north: Number, south: Number, east: Number, west: Number },
+  densityRange: { min: Number, max: Number },
+  area: Number,
   createdAt: {
     type: Date,
     default: Date.now,
@@ -31,4 +34,4 @@ biomassSchema.index({ userEmail: 1, createdAt: -1 });
 
 const Biomass = mongoose.models.Biomass || mongoose.model('Biomass', biomassSchema);
 
-export default Biomass; 
+export default Biomass;

@@ -23,10 +23,6 @@ export default function HeaderAuth() {
     getUser();
   }, [supabase.auth]); // Add supabase.auth as a dependency to resolve the warning
 
-  useEffect(() => {
-    fetchSurveys()
-  },[])
-  
   const handleSignOut = async () => {
     const { error } = await supabase.auth.signOut();
     if (error) {
@@ -36,17 +32,6 @@ export default function HeaderAuth() {
       redirect("/sign-in");
     }
   };
-
-  const fetchSurveys = async () => {
-    try{
-      const response = await fetch("/api/biomass");
-
-      console.log("response", response);
-
-    }catch (error) {
-      console.error("Error fetching surveys:", error);
-    }
-  }
 
   const toggleMenu = () => {
     setIsOpen(!isOpen);

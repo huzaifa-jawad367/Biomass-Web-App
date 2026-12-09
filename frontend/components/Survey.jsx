@@ -1,4 +1,5 @@
 import React from "react";
+import Link from "next/link";
 import {
   Table,
   TableBody,
@@ -52,6 +53,9 @@ const Survey = ({ survey, onDelete }) => {
                   />
                 </TableCell>
                 <TableCell className="p-3 space-x-2">
+                  <Link href={`/engine?survey=${item._id}`} className="text-blue-700 underline">
+                    View on map
+                  </Link>
                   <button
                     onClick={() => {
                       console.log("Edit clicked for ID:", item._id);

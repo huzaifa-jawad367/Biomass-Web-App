@@ -1,120 +1,91 @@
-import { NextResponse } from 'next/server';
-import dbConnect from '../../../lib/dbConnect';
-import Biomass from '../../../models/Biomass';
+﻿import mongoose from "mongoose";
+import { NextResponse } from "next/server";
+import dbConnect from "../../../lib/dbConnect";
+import Biomass from "../../../models/Biomass";
 import { createClient } from "../../../utils/supabase/server";
+
+async function signedInEmail() {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  return user?.email;
+}
+
+function unauthorized() {
+  return NextResponse.json({ message: "Sign in to access your surveys." }, { status: 401 });
+}
 
 export async function POST(request) {
   try {
-    const { coordinates, imageUrl, biomass, userEmail } = await request.json();
+    const userEmail = await signedInEmail();
+    if (!userEmail) return unauthorized();
 
-    // Validate required fields
-    if (!coordinates || !imageUrl || !Number.isFinite(biomass) || !userEmail) {
-      return NextResponse.json(
-        { message: 'Missing required fields' },
-        { status: 400 }
-      );
-    }
-
-    // Validate coordinates structure
-    if (!Array.isArray(coordinates) || coordinates.length === 0) {
-      return NextResponse.json(
-        { message: 'Invalid coordinates format' },
-        { status: 400 }
-      );
-    }
-
-    // Validate each coordinate has lat and lng
-    const validCoordinates = coordinates.every(coord => 
-      typeof coord === 'object' && 
-      typeof coord.lat === 'number' && 
-      typeof coord.lng === 'number'
+    const { coordinates, imageUrl, biomass, rasterBounds, densityRange, area } = await request.json();
+    const validCoordinates = Array.isArray(coordinates) && coordinates.length >= 3 &&
+      coordinates.every(coord => Number.isFinite(coord?.lat) && Math.abs(coord.lat) <= 90 &&
+        Number.isFinite(coord?.lng) && Math.abs(coord.lng) <= 180);
+    const validBounds = rasterBounds == null || (
+      ["north", "south", "east", "west"].every(key => Number.isFinite(rasterBounds[key])) &&
+      rasterBounds.north > rasterBounds.south && rasterBounds.east > rasterBounds.west &&
+      Math.abs(rasterBounds.north) <= 90 && Math.abs(rasterBounds.south) <= 90 &&
+      Math.abs(rasterBounds.east) <= 180 && Math.abs(rasterBounds.west) <= 180
     );
-
-    if (!validCoordinates) {
-      return NextResponse.json(
-        { message: 'Invalid coordinate format. Each coordinate must have lat and lng as numbers' },
-        { status: 400 }
-      );
+    const validRange = densityRange == null || (
+      Number.isFinite(densityRange.min) && Number.isFinite(densityRange.max) && densityRange.min <= densityRange.max
+    );
+    if (!validCoordinates || !validBounds || !validRange ||
+        !Number.isFinite(biomass) || typeof imageUrl !== "string" || !imageUrl) {
+      return NextResponse.json({ message: "Invalid survey result." }, { status: 400 });
     }
 
-    // Connect to database
     await dbConnect();
-
-    // Create new biomass record
-    const biomassRecord = new Biomass({
-      coordinates,
-      imageUrl,
-      biomass,
-      userEmail,
-      createdAt: new Date(),
-    });
-
-    // Save to database
-    await biomassRecord.save();
-
-    return NextResponse.json(
-      { message: 'Biomass data saved successfully', data: biomassRecord },
-      { status: 201 }
-    );
+    const survey = await Biomass.create({ coordinates, imageUrl, biomass, userEmail, rasterBounds, densityRange, area });
+    return NextResponse.json({ data: survey }, { status: 201 });
   } catch (error) {
-    console.error('Error saving biomass data:', error);
-    return NextResponse.json(
-      { message: 'Error saving biomass data', error: error.message },
-      { status: 500 }
-    );
+    console.error("Error saving biomass data:", error);
+    return NextResponse.json({ message: "Could not save the survey." }, { status: 500 });
   }
 }
 
 export async function GET(request) {
   try {
-      const supabase = await createClient();
-    // Get user from Supabase
-    const { data: { user } } = await supabase.auth.getUser();
-    const userEmail = user ? user.email : null; // Get user email from Supabase
-    // Connect to database
+    const userEmail = await signedInEmail();
+    if (!userEmail) return unauthorized();
+
+    const id = request.nextUrl.searchParams.get("id");
+    if (id && !mongoose.isObjectIdOrHexString(id)) {
+      return NextResponse.json({ message: "Invalid survey ID." }, { status: 400 });
+    }
+
     await dbConnect();
-
-    // Query biomass records
-    const query = userEmail ? { userEmail } : {};
-    const biomassRecords = await Biomass.find(query).sort({ createdAt: -1 });
-
-    return NextResponse.json({ data: biomassRecords }, { status: 200 });
+    if (id) {
+      const survey = await Biomass.findOne({ _id: id, userEmail }).lean();
+      if (!survey) return NextResponse.json({ message: "Survey not found." }, { status: 404 });
+      return NextResponse.json({ data: survey });
+    }
+    const surveys = Biomass.find({ userEmail }).sort({ createdAt: -1 }).lean();
+    if (request.nextUrl.searchParams.get("view") === "regions") surveys.select("coordinates createdAt");
+    return NextResponse.json({ data: await surveys });
   } catch (error) {
-    console.error('Error fetching biomass data:', error);
-    return NextResponse.json(
-      { message: 'Error fetching biomass data', error: error.message },
-      { status: 500 }
-    );
+    console.error("Error fetching biomass data:", error);
+    return NextResponse.json({ message: "Could not load surveys." }, { status: 500 });
   }
 }
 
+export async function DELETE(request) {
+  try {
+    const userEmail = await signedInEmail();
+    if (!userEmail) return unauthorized();
 
-export async function DELETE(req) {
-    try {
-        const { id } = await req.json();
-        if (!id) {
-            return new Response(JSON.stringify({ success: false, message: "Survey ID is required" }), {
-                status: 400,
-                headers: { "Content-Type": "application/json" },
-            });
-        }
-        await dbConnect();
-        const survey = await Biomass.findByIdAndDelete(id);
-        if (!survey) {
-            return new Response(JSON.stringify({ success: false, message: "Survey not found" }), {
-                status: 404,
-                headers: { "Content-Type": "application/json" },
-            });
-        }
-        return new Response(JSON.stringify({ success: true, message: "Survey deleted successfully" }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-        });
-    } catch (error) {
-        console.error("Error deleting survey:", error);
-        return new Response(JSON.stringify({ success: false, message: "Failed to delete survey" }), {
-            status: 500,
-            headers: { "Content-Type": "application/json" },
-        });
+    const { id } = await request.json();
+    if (!mongoose.isObjectIdOrHexString(id)) {
+      return NextResponse.json({ message: "Invalid survey ID." }, { status: 400 });
     }
+    await dbConnect();
+    const survey = await Biomass.findOneAndDelete({ _id: id, userEmail });
+    if (!survey) return NextResponse.json({ message: "Survey not found." }, { status: 404 });
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    console.error("Error deleting survey:", error);
+    return NextResponse.json({ message: "Could not delete the survey." }, { status: 500 });
+  }
 }
