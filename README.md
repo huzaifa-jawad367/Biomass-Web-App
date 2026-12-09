@@ -189,6 +189,18 @@ that appeared there.
 
 ## Frontend scripts
 
+### Legacy survey ownership
+
+Survey access uses the Supabase user ID stored in `ownerId`. Documents without
+an owner ID remain in MongoDB and are excluded from user reads and deletes.
+Before restoring a legacy survey, an authorized operator must verify the
+creator from independent trusted evidence, such as an authenticated audit
+event identifying both the survey and user. A matching `userEmail` on the old
+document is insufficient because previous clients could supply that field.
+Record the evidence, then assign only the verified Supabase user ID to that
+specific document. Leave unverifiable documents inaccessible. The deployment
+does not migrate or delete legacy data automatically.
+
 - `npm run dev` - Start development server
 - `npm run build` - Build for production
 - `npm run start` - Start production server
