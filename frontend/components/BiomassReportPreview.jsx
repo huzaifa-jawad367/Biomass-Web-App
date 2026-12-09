@@ -26,8 +26,8 @@ export default function BiomassReportPreview({ open, onOpenChange, preview }) {
   const report = preview?.report;
   const facts = report?.facts ?? preview?.facts;
   const { metrics, range } = facts ?? {};
-  const modelLabel = report?.source === "openai" ? "OpenAI interpretation"
-    : report?.source === "local" ? "Local model interpretation" : "Template interpretation";
+  const modelLabel = report?.source === "openai" ? "OpenAI selected this interpretation"
+    : report?.source === "local" ? "Local model selected this interpretation" : "Template interpretation";
   const imageUrl = preview?.result.imageUrl;
   const hasHeatmap = imageUrl?.startsWith("data:image/png;base64,");
 
@@ -91,7 +91,7 @@ export default function BiomassReportPreview({ open, onOpenChange, preview }) {
                   <>
                     <p className="mt-3 text-sm leading-6 text-slate-700">{report.interpretation}</p>
                     <p className="mt-4 text-xs font-medium text-slate-500">{modelLabel}</p>
-                    {report.fallback && <p className="mt-1 text-xs text-slate-500">The configured model was unavailable, so this report uses the template.</p>}
+                    {report.fallback && <p className="mt-1 text-xs text-slate-500">The template was used because model selection was unavailable.</p>}
                   </>
                 ) : <p className="mt-3 text-sm text-slate-600" role="status">Preparing the interpretation…</p>}
               </section>
