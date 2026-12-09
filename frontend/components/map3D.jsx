@@ -195,20 +195,19 @@ export default function DrawingMap({ initialSurvey }) {
     }
     setOperation("calculating");
     setError(null);
-    const ring = area.coordinates.map(({ lat, lng }) => [lng, lat]);
     try {
-      const apiBaseUrl = (process.env.NEXT_PUBLIC_BIOMASS_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
-      const prediction = await readResponse(await fetch(`${apiBaseUrl}/predict`, {
+      const prediction = await readResponse(await fetch("/api/predict", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ coordinates: [[...ring, ring[0]]] }),
+        body: JSON.stringify({ coordinates: area.coordinates }),
       }));
       if (!prediction.raster_bounds || !prediction.raster_map || !Number.isFinite(prediction.biomass)) {
         throw new Error("The prediction server did not return a georeferenced heatmap.");
       }
       setArea({
-        ...area, savedId: null,
+        ...area, size: prediction.area_km2, savedId: null,
         result: {
+          predictionId: prediction.predictionId,
           biomass: prediction.biomass,
           imageUrl: "data:image/png;base64," + prediction.raster_map,
           bounds: prediction.raster_bounds,
