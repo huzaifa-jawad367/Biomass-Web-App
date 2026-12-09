@@ -185,11 +185,13 @@ def predict_map(frames, missing_months, batch_size):
 
 
 def render_biomass(reconstructed_map, coordinates, grid):
+    # Use the magnitude of each prediction for both statistics and the heatmap.
+    biomass_map = np.abs(reconstructed_map)
     crs, affine, bounds, shape = grid
     polygon = transform_geom("EPSG:4326", crs, {"type": "Polygon", "coordinates": coordinates})
     inside = geometry_mask([polygon], out_shape=shape, transform=affine, invert=True)
-    valid = inside & np.isfinite(reconstructed_map)
-    values = reconstructed_map[valid].astype(np.float64)
+    valid = inside & np.isfinite(biomass_map)
+    values = biomass_map[valid].astype(np.float64)
     if not values.size:
         raise PredictionUnavailable("The model could not estimate biomass for this area. Try another area.")
 
@@ -199,7 +201,7 @@ def render_biomass(reconstructed_map, coordinates, grid):
     overlay_affine, width, height = calculate_default_transform(crs, mercator, shape[1], shape[0], *bounds)
     overlay = np.full((height, width), np.nan, dtype=np.float32)
     reproject(
-        source=np.where(valid, reconstructed_map, np.nan), destination=overlay,
+        source=np.where(valid, biomass_map, np.nan), destination=overlay,
         src_transform=affine, src_crs=crs, src_nodata=np.nan,
         dst_transform=overlay_affine, dst_crs=mercator, dst_nodata=np.nan,
     )
