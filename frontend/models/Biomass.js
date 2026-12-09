@@ -16,7 +16,7 @@ const biomassSchema = new mongoose.Schema({
     type: Number,
     required: true,
   },
-  userEmail: {
+  ownerId: {
     type: String,
     required: true,
   },
@@ -36,7 +36,7 @@ const biomassSchema = new mongoose.Schema({
 });
 
 // Create index for faster queries
-biomassSchema.index({ userEmail: 1, createdAt: -1 });
+biomassSchema.index({ ownerId: 1, createdAt: -1 });
 
 const Biomass = mongoose.models.Biomass || mongoose.model('Biomass', biomassSchema);
 

@@ -5,10 +5,10 @@ import Biomass from "../../../models/Biomass";
 import { createClient } from "../../../utils/supabase/server";
 import { normalizeReportMetrics } from "../../../lib/biomassReport.mjs";
 
-async function signedInEmail() {
+async function signedInOwnerId() {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
-  return user?.email;
+  return user?.id;
 }
 
 function unauthorized() {
@@ -17,8 +17,8 @@ function unauthorized() {
 
 export async function POST(request) {
   try {
-    const userEmail = await signedInEmail();
-    if (!userEmail) return unauthorized();
+    const ownerId = await signedInOwnerId();
+    if (!ownerId) return unauthorized();
 
     const { coordinates, imageUrl, biomass, rasterBounds, densityRange, area, reportMetrics } = await request.json();
     const validCoordinates = Array.isArray(coordinates) && coordinates.length >= 3 &&
@@ -41,7 +41,7 @@ export async function POST(request) {
 
     await dbConnect();
     const survey = await Biomass.create({
-      coordinates, imageUrl, biomass, userEmail, rasterBounds, densityRange, area,
+      coordinates, imageUrl, biomass, ownerId, rasterBounds, densityRange, area,
       reportMetrics: metrics ?? undefined,
     });
     return NextResponse.json({ data: survey }, { status: 201 });
@@ -53,8 +53,8 @@ export async function POST(request) {
 
 export async function GET(request) {
   try {
-    const userEmail = await signedInEmail();
-    if (!userEmail) return unauthorized();
+    const ownerId = await signedInOwnerId();
+    if (!ownerId) return unauthorized();
 
     const id = request.nextUrl.searchParams.get("id");
     if (id && !mongoose.isObjectIdOrHexString(id)) {
@@ -63,12 +63,13 @@ export async function GET(request) {
 
     await dbConnect();
     if (id) {
-      const survey = await Biomass.findOne({ _id: id, userEmail }).lean();
+      const survey = await Biomass.findOne({ _id: id, ownerId }).select("-userEmail").lean();
       if (!survey) return NextResponse.json({ message: "Survey not found." }, { status: 404 });
       return NextResponse.json({ data: survey });
     }
-    const surveys = Biomass.find({ userEmail }).sort({ createdAt: -1 }).lean();
+    const surveys = Biomass.find({ ownerId }).sort({ createdAt: -1 }).lean();
     if (request.nextUrl.searchParams.get("view") === "regions") surveys.select("coordinates createdAt");
+    else surveys.select("-userEmail");
     return NextResponse.json({ data: await surveys });
   } catch (error) {
     console.error("Error fetching biomass data:", error);
@@ -78,15 +79,15 @@ export async function GET(request) {
 
 export async function DELETE(request) {
   try {
-    const userEmail = await signedInEmail();
-    if (!userEmail) return unauthorized();
+    const ownerId = await signedInOwnerId();
+    if (!ownerId) return unauthorized();
 
     const { id } = await request.json();
     if (!mongoose.isObjectIdOrHexString(id)) {
       return NextResponse.json({ message: "Invalid survey ID." }, { status: 400 });
     }
     await dbConnect();
-    const survey = await Biomass.findOneAndDelete({ _id: id, userEmail });
+    const survey = await Biomass.findOneAndDelete({ _id: id, ownerId });
     if (!survey) return NextResponse.json({ message: "Survey not found." }, { status: 404 });
     return NextResponse.json({ success: true });
   } catch (error) {
