@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "./ui/button";
+import BiomassReportPreview from "./BiomassReportPreview";
+import DensityLegend from "./DensityLegend";
 import { loadGoogleMaps } from "../lib/googleMaps";
 
 const areaLimit = 2;
@@ -28,6 +30,8 @@ export default function DrawingMap({ initialSurvey }) {
   const [overlayVisible, setOverlayVisible] = useState(false);
   const [operation, setOperation] = useState(null);
   const [error, setError] = useState(null);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [preview, setPreview] = useState(null);
   const opening = useRef(null);
 
   useEffect(() => {
@@ -83,7 +87,10 @@ export default function DrawingMap({ initialSurvey }) {
           biomass: data.biomass,
           imageUrl: data.imageUrl,
           bounds,
-          range: data.densityRange,
+          range: Number.isFinite(data.densityRange?.min) && Number.isFinite(data.densityRange?.max)
+            ? data.densityRange : null,
+          metrics: Number.isFinite(data.reportMetrics?.imageryYear) ? data.reportMetrics : null,
+          verifiedPrediction: data.verifiedPrediction === true,
         },
         savedId: data._id,
       });
@@ -191,23 +198,24 @@ export default function DrawingMap({ initialSurvey }) {
     }
     setOperation("calculating");
     setError(null);
-    const ring = area.coordinates.map(({ lat, lng }) => [lng, lat]);
     try {
-      const prediction = await readResponse(await fetch("http://127.0.0.1:8000/predict", {
+      const prediction = await readResponse(await fetch("/api/predict", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ coordinates: [[...ring, ring[0]]] }),
+        body: JSON.stringify({ coordinates: area.coordinates }),
       }));
       if (!prediction.raster_bounds || !prediction.raster_map || !Number.isFinite(prediction.biomass)) {
         throw new Error("The prediction server did not return a georeferenced heatmap.");
       }
       setArea({
-        ...area, savedId: null,
+        ...area, size: prediction.area_km2, savedId: null,
         result: {
+          predictionId: prediction.predictionId,
           biomass: prediction.biomass,
           imageUrl: "data:image/png;base64," + prediction.raster_map,
           bounds: prediction.raster_bounds,
           range: prediction.density_range,
+          metrics: prediction.report_metrics ?? null,
         },
       });
       setOverlayVisible(true);
@@ -227,11 +235,7 @@ export default function DrawingMap({ initialSurvey }) {
       const { data } = await readResponse(await fetch("/api/biomass", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          coordinates: area.coordinates, area: area.size,
-          imageUrl: area.result.imageUrl, biomass: area.result.biomass,
-          rasterBounds: area.result.bounds, densityRange: area.result.range,
-        }),
+        body: JSON.stringify({ predictionId: area.result.predictionId }),
       }));
       setArea({ ...area, savedId: data._id });
       refreshRegions();
@@ -250,11 +254,38 @@ export default function DrawingMap({ initialSurvey }) {
       await readResponse(await fetch("/api/sendEmail", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ area: area.size, coordinates: area.coordinates, result: area.result }),
+        body: JSON.stringify(area.savedId ? { surveyId: area.savedId } : { predictionId: area.result.predictionId }),
       }));
       toast.success("Biomass report sent.");
     } catch (failure) {
       setError(failure.message);
+    } finally {
+      setOperation(null);
+    }
+  };
+
+  const generateReport = async () => {
+    setReportOpen(true);
+    if (preview?.result === area.result && preview.report) return;
+
+    const facts = {
+      area: area.size,
+      meanDensity: area.result.biomass,
+      range: area.result.range ?? null,
+      metrics: area.result.metrics ?? null,
+    };
+    const draft = { facts, result: area.result };
+    setPreview(draft);
+    setOperation("report");
+    try {
+      const report = await readResponse(await fetch("/api/biomass-report", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(area.savedId ? { surveyId: area.savedId } : { predictionId: area.result.predictionId }),
+      }));
+      setPreview({ ...draft, report });
+    } catch (failure) {
+      setPreview({ ...draft, error: failure.message });
     } finally {
       setOperation(null);
     }
@@ -280,10 +311,7 @@ export default function DrawingMap({ initialSurvey }) {
         {overlayVisible && !drawingMode && area?.result?.range && (
           <div className="pointer-events-none absolute bottom-9 left-3 rounded bg-slate-950/85 px-3 py-2 text-xs text-white">
             <p>Biomass density (t/ha)</p>
-            <div className="my-1.5 h-2 w-32 rounded" style={{ background: "linear-gradient(to right, #000080, #00e0ff, #ffff00, #800000)" }} />
-            <div className="flex justify-between">
-              <span>{density(area.result.range.min)}</span><span>{density(area.result.range.max)}</span>
-            </div>
+            <DensityLegend range={area.result.range} barClassName="my-1.5 h-2 w-32 rounded" />
           </div>
         )}
       </div>
@@ -309,13 +337,21 @@ export default function DrawingMap({ initialSurvey }) {
               <Button size="sm" variant="outline" disabled={Boolean(operation) || !area.result || Boolean(area.savedId)} onClick={save}>
                 {area.savedId ? "Saved" : operation === "saving" ? "Saving…" : "Save survey"}
               </Button>
-              <Button size="sm" variant="outline" disabled={Boolean(operation) || !area.result?.imageUrl?.startsWith("data:image/png;base64,")} onClick={sendEmail}>
+              <Button size="sm" disabled={Boolean(operation) || !(area.result?.predictionId || area.result?.verifiedPrediction)} onClick={generateReport}
+                className="bg-emerald-700 text-white hover:bg-emerald-800">
+                {preview?.result === area.result && preview?.report ? "View report" : "Generate report"}
+              </Button>
+              <Button size="sm" variant="outline" disabled={Boolean(operation) || !(area.result?.predictionId || area.result?.verifiedPrediction)} onClick={sendEmail}>
                 {operation === "email" ? "Sending…" : "Send Email"}
               </Button>
             </div>
           )}
+          {area?.savedId && !(area.result?.predictionId || area.result?.verifiedPrediction) && (
+            <p className="text-sm">Recalculate this survey to generate or email a verified report.</p>
+          )}
         </section>
       )}
+      <BiomassReportPreview open={reportOpen} onOpenChange={setReportOpen} preview={preview} />
     </div>
   );
 }

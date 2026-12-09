@@ -1,13 +1,15 @@
 ﻿import mongoose from "mongoose";
 import { NextResponse } from "next/server";
 import dbConnect from "../../../lib/dbConnect";
+import { JsonBodyError, readBoundedJson } from "../../../lib/boundedJson";
 import Biomass from "../../../models/Biomass";
+import BiomassPrediction from "../../../models/BiomassPrediction";
 import { createClient } from "../../../utils/supabase/server";
 
-async function signedInEmail() {
+async function signedInOwnerId() {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
-  return user?.email;
+  return user?.id;
 }
 
 function unauthorized() {
@@ -16,31 +18,36 @@ function unauthorized() {
 
 export async function POST(request) {
   try {
-    const userEmail = await signedInEmail();
-    if (!userEmail) return unauthorized();
+    const ownerId = await signedInOwnerId();
+    if (!ownerId) return unauthorized();
 
-    const { coordinates, imageUrl, biomass, rasterBounds, densityRange, area } = await request.json();
-    const validCoordinates = Array.isArray(coordinates) && coordinates.length >= 3 &&
-      coordinates.every(coord => Number.isFinite(coord?.lat) && Math.abs(coord.lat) <= 90 &&
-        Number.isFinite(coord?.lng) && Math.abs(coord.lng) <= 180);
-    const validBounds = rasterBounds == null || (
-      ["north", "south", "east", "west"].every(key => Number.isFinite(rasterBounds[key])) &&
-      rasterBounds.north > rasterBounds.south && rasterBounds.east > rasterBounds.west &&
-      Math.abs(rasterBounds.north) <= 90 && Math.abs(rasterBounds.south) <= 90 &&
-      Math.abs(rasterBounds.east) <= 180 && Math.abs(rasterBounds.west) <= 180
-    );
-    const validRange = densityRange == null || (
-      Number.isFinite(densityRange.min) && Number.isFinite(densityRange.max) && densityRange.min <= densityRange.max
-    );
-    if (!validCoordinates || !validBounds || !validRange ||
-        !Number.isFinite(biomass) || typeof imageUrl !== "string" || !imageUrl) {
-      return NextResponse.json({ message: "Invalid survey result." }, { status: 400 });
+    const { predictionId } = (await readBoundedJson(request, 1024)) ?? {};
+    if (typeof predictionId !== "string" || !mongoose.isObjectIdOrHexString(predictionId)) {
+      return NextResponse.json({ message: "Calculate a biomass result before saving." }, { status: 400 });
     }
 
     await dbConnect();
-    const survey = await Biomass.create({ coordinates, imageUrl, biomass, userEmail, rasterBounds, densityRange, area });
+    const saved = await Biomass.findOne({ _id: predictionId, ownerId }).lean();
+    if (saved) return NextResponse.json({ data: saved });
+
+    const prediction = await BiomassPrediction.findOne({
+      _id: predictionId, ownerId, expiresAt: { $gt: new Date() },
+    }).lean();
+    if (!prediction) {
+      return NextResponse.json({ message: "Prediction unavailable. Recalculate before saving." }, { status: 404 });
+    }
+
+    const survey = await Biomass.findOneAndUpdate(
+      { _id: predictionId, ownerId },
+      { $setOnInsert: { ...prediction.survey, ownerId, verifiedPrediction: true } },
+      { upsert: true, new: true, runValidators: true },
+    );
     return NextResponse.json({ data: survey }, { status: 201 });
   } catch (error) {
+    if (error instanceof JsonBodyError) return NextResponse.json({ message: error.message }, { status: error.status });
+    if (error.code === 11000) {
+      return NextResponse.json({ message: "A save already completed. Refresh your surveys." }, { status: 409 });
+    }
     console.error("Error saving biomass data:", error);
     return NextResponse.json({ message: "Could not save the survey." }, { status: 500 });
   }
@@ -48,8 +55,8 @@ export async function POST(request) {
 
 export async function GET(request) {
   try {
-    const userEmail = await signedInEmail();
-    if (!userEmail) return unauthorized();
+    const ownerId = await signedInOwnerId();
+    if (!ownerId) return unauthorized();
 
     const id = request.nextUrl.searchParams.get("id");
     if (id && !mongoose.isObjectIdOrHexString(id)) {
@@ -58,12 +65,13 @@ export async function GET(request) {
 
     await dbConnect();
     if (id) {
-      const survey = await Biomass.findOne({ _id: id, userEmail }).lean();
+      const survey = await Biomass.findOne({ _id: id, ownerId }).select("-userEmail").lean();
       if (!survey) return NextResponse.json({ message: "Survey not found." }, { status: 404 });
       return NextResponse.json({ data: survey });
     }
-    const surveys = Biomass.find({ userEmail }).sort({ createdAt: -1 }).lean();
+    const surveys = Biomass.find({ ownerId }).sort({ createdAt: -1 }).lean();
     if (request.nextUrl.searchParams.get("view") === "regions") surveys.select("coordinates createdAt");
+    else surveys.select("-userEmail");
     return NextResponse.json({ data: await surveys });
   } catch (error) {
     console.error("Error fetching biomass data:", error);
@@ -73,15 +81,15 @@ export async function GET(request) {
 
 export async function DELETE(request) {
   try {
-    const userEmail = await signedInEmail();
-    if (!userEmail) return unauthorized();
+    const ownerId = await signedInOwnerId();
+    if (!ownerId) return unauthorized();
 
     const { id } = await request.json();
     if (!mongoose.isObjectIdOrHexString(id)) {
       return NextResponse.json({ message: "Invalid survey ID." }, { status: 400 });
     }
     await dbConnect();
-    const survey = await Biomass.findOneAndDelete({ _id: id, userEmail });
+    const survey = await Biomass.findOneAndDelete({ _id: id, ownerId });
     if (!survey) return NextResponse.json({ message: "Survey not found." }, { status: 404 });
     return NextResponse.json({ success: true });
   } catch (error) {

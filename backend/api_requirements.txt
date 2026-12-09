@@ -13,4 +13,6 @@ segmentation-models-pytorch==0.3.3
 earthengine-api
 geemap
 rasterio
+pyproj>=3.6,<4
+Shapely>=2,<3
 python-dateutil

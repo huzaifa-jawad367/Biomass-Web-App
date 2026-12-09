@@ -1,6 +1,5 @@
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import JSONResponse
-from fastapi.middleware.cors import CORSMiddleware
 import torch
 import numpy as np
 import cv2
@@ -20,6 +19,9 @@ import rasterio
 from rasterio.features import geometry_mask
 from rasterio.transform import array_bounds
 from rasterio.warp import calculate_default_transform, reproject, transform_bounds, transform_geom
+from prediction_guard import (
+    read_prediction_request, reserve_prediction, validate_polygon, validate_raster_size,
+)
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -27,14 +29,6 @@ app = FastAPI(
     title="Biomass Prediction API",
     description="API for predicting biomass using satellite imagery",
     version="1.0.0"
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
 )
 
 # Initialize Earth Engine
@@ -47,6 +41,7 @@ except Exception as e:
 # BioMassters feature order: ascending VV/VH, descending VV/VH, ten
 # Sentinel-2 reflectance bands, then cloud probability.
 PATCH_SIZE = 256
+IMAGERY_YEAR = 2023
 SAR_MIN = np.array([-25, -62, -25, -60], dtype=np.float32)
 SAR_MAX = np.array([29, 28, 30, 22], dtype=np.float32)
 OPTICAL_MAX = np.array(
@@ -77,7 +72,7 @@ def get_monthly_images(coordinates, output_dir):
     frames = []
     available = []
     grid = None
-    start = datetime(2023, 1, 1)
+    start = datetime(IMAGERY_YEAR, 1, 1)
 
     for month in range(12):
         begin = (start + relativedelta(months=month)).strftime("%Y-%m-%d")
@@ -113,6 +108,7 @@ def get_monthly_images(coordinates, output_dir):
             raise RuntimeError(f"Could not download Earth Engine imagery for {begin[:7]}.")
 
         with rasterio.open(path) as raster:
+            validate_raster_size(raster.width, raster.height)
             month_grid = raster.crs, raster.transform, raster.bounds, raster.shape
             if grid is not None and month_grid != grid:
                 raise RuntimeError("Earth Engine returned imagery on different grids.")
@@ -184,11 +180,13 @@ def predict_map(frames, missing_months, batch_size):
 
 
 def render_biomass(reconstructed_map, coordinates, grid):
+    # Use the magnitude of each prediction for both statistics and the heatmap.
+    biomass_map = np.abs(reconstructed_map)
     crs, affine, bounds, shape = grid
     polygon = transform_geom("EPSG:4326", crs, {"type": "Polygon", "coordinates": coordinates})
     inside = geometry_mask([polygon], out_shape=shape, transform=affine, invert=True)
-    valid = inside & np.isfinite(reconstructed_map)
-    values = reconstructed_map[valid].astype(np.float64)
+    valid = inside & np.isfinite(biomass_map)
+    values = biomass_map[valid].astype(np.float64)
     if not values.size:
         raise PredictionUnavailable("The model could not estimate biomass for this area. Try another area.")
 
@@ -196,9 +194,10 @@ def render_biomass(reconstructed_map, coordinates, grid):
     # The browser stretches a GroundOverlay in Web Mercator coordinates.
     mercator = "EPSG:3857"
     overlay_affine, width, height = calculate_default_transform(crs, mercator, shape[1], shape[0], *bounds)
+    validate_raster_size(width, height)
     overlay = np.full((height, width), np.nan, dtype=np.float32)
     reproject(
-        source=np.where(valid, reconstructed_map, np.nan), destination=overlay,
+        source=np.where(valid, biomass_map, np.nan), destination=overlay,
         src_transform=affine, src_crs=crs, src_nodata=np.nan,
         dst_transform=overlay_affine, dst_crs=mercator, dst_nodata=np.nan,
     )
@@ -221,33 +220,42 @@ def render_biomass(reconstructed_map, coordinates, grid):
         float(values.mean()), base64.b64encode(png_buffer).decode("ascii"),
         {"west": west, "south": south, "east": east, "north": north},
         {"min": float(minimum), "max": float(maximum)},
+        {
+            "imageryYear": IMAGERY_YEAR,
+            "medianDensity": float(np.median(values)),
+            "validPixels": int(valid.sum()),
+            "parcelPixels": int(inside.sum()),
+        },
     )
 
 
 @app.post("/predict")
-async def predict_biomass(
-    coordinates: dict,
-    batch_size: int = Query(16, description="Batch size for prediction"),
-    tta: int = Query(4, description="Number of test-time augmentations")
-):
+def predict_biomass(prediction_request=Depends(read_prediction_request)):
+    user_id, polygon = prediction_request
+    area_km2 = validate_polygon(polygon)
     if model is None:
         raise HTTPException(status_code=503, detail="Biomass prediction needs the trained model checkpoint.")
 
     try:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            polygon = coordinates["coordinates"]
+        with reserve_prediction(user_id), tempfile.TemporaryDirectory() as temp_dir:
             frames, missing_months, grid = get_monthly_images(polygon, temp_dir)
-            reconstructed_map = predict_map(frames, missing_months, batch_size)
-            average_biomass, encoded_image, bounds, density_range = render_biomass(reconstructed_map, polygon, grid)
+            reconstructed_map = predict_map(frames, missing_months, batch_size=2)
+            average_biomass, encoded_image, bounds, density_range, report_metrics = render_biomass(
+                reconstructed_map, polygon, grid
+            )
 
             return JSONResponse({
                 "biomass": average_biomass,
+                "area_km2": area_km2,
                 "raster_map": encoded_image,
                 "raster_bounds": bounds,
                 "density_range": density_range,
+                "report_metrics": report_metrics,
                 "message": "Prediction successful"
             })
 
+    except HTTPException:
+        raise
     except PredictionUnavailable as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     except Exception as e:
