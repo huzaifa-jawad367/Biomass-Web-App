@@ -1,0 +1,6 @@
+backend
+.env*
+**/.env*
+!frontend/.env.example
+**/node_modules
+**/.next
