@@ -207,6 +207,15 @@ Record the evidence, then assign only the verified Supabase user ID to that
 specific document. Leave unverifiable documents inaccessible. The deployment
 does not migrate or delete legacy data automatically.
 
+## Biomass report delivery
+
+Report email accepts an owned prediction or saved survey ID. The server uses
+stored prediction data to assemble the message and only sends it to the signed-in
+user's email. Unsaved predictions expire after one hour. A legacy survey can be
+emailed after recalculating it. Send attempts are limited to five per user and
+50 across the project per UTC day through shared MongoDB counters. An attempt
+that reaches the mail provider still counts if delivery fails.
+
 ## Frontend scripts
 
 - `npm run dev` - Start development server

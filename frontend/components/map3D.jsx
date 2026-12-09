@@ -88,6 +88,7 @@ export default function DrawingMap({ initialSurvey }) {
           bounds,
           range: Number.isFinite(data.densityRange?.min) ? data.densityRange : null,
           metrics: Number.isFinite(data.reportMetrics?.imageryYear) ? data.reportMetrics : null,
+          verifiedPrediction: data.verifiedPrediction === true,
         },
         savedId: data._id,
       });
@@ -232,12 +233,7 @@ export default function DrawingMap({ initialSurvey }) {
       const { data } = await readResponse(await fetch("/api/biomass", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          coordinates: area.coordinates, area: area.size,
-          imageUrl: area.result.imageUrl, biomass: area.result.biomass,
-          rasterBounds: area.result.bounds, densityRange: area.result.range,
-          reportMetrics: area.result.metrics,
-        }),
+        body: JSON.stringify({ predictionId: area.result.predictionId }),
       }));
       setArea({ ...area, savedId: data._id });
       refreshRegions();
@@ -256,7 +252,7 @@ export default function DrawingMap({ initialSurvey }) {
       await readResponse(await fetch("/api/sendEmail", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ area: area.size, coordinates: area.coordinates, result: area.result }),
+        body: JSON.stringify(area.savedId ? { surveyId: area.savedId } : { predictionId: area.result.predictionId }),
       }));
       toast.success("Biomass report sent.");
     } catch (failure) {
@@ -346,10 +342,13 @@ export default function DrawingMap({ initialSurvey }) {
                 className="bg-emerald-700 text-white hover:bg-emerald-800">
                 {preview?.result === area.result && preview?.report ? "View report" : "Generate report"}
               </Button>
-              <Button size="sm" variant="outline" disabled={Boolean(operation) || !area.result?.imageUrl?.startsWith("data:image/png;base64,")} onClick={sendEmail}>
+              <Button size="sm" variant="outline" disabled={Boolean(operation) || !(area.result?.predictionId || area.result?.verifiedPrediction)} onClick={sendEmail}>
                 {operation === "email" ? "Sending…" : "Send Email"}
               </Button>
             </div>
+          )}
+          {area?.savedId && !(area.result?.predictionId || area.result?.verifiedPrediction) && (
+            <p className="text-sm">Recalculate this survey to email a verified heatmap.</p>
           )}
         </section>
       )}

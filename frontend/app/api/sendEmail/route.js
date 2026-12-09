@@ -1,10 +1,16 @@
 ﻿import nodemailer from "nodemailer";
+import mongoose from "mongoose";
 import { NextResponse } from "next/server";
+import dbConnect from "../../../lib/dbConnect";
+import { JsonBodyError, readBoundedJson } from "../../../lib/boundedJson";
+import Biomass from "../../../models/Biomass";
+import BiomassPrediction from "../../../models/BiomassPrediction";
+import { reserveReportSend } from "../../../models/ReportSendQuota";
 import { createClient } from "../../../utils/supabase/server";
 
 const pngSignature = "89504e470d0a1a0a";
 const pngPrefix = "data:image/png;base64,";
-const maxImageBytes = 8 * 1024 * 1024;
+const maxImageBytes = 2 * 1024 * 1024;
 
 function getMailConfig() {
   const host = process.env.EMAIL_HOST || process.env.SMTP_HOST;
@@ -32,25 +38,47 @@ const failure = (message, status) => NextResponse.json({ success: false, message
 export async function POST(request) {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
-  if (!user?.email) return failure("Sign in to send a biomass report.", 401);
+  if (!user?.id || !user.email) return failure("Sign in to send a biomass report.", 401);
 
-  const body = await request.json().catch(() => null);
-  const { area, coordinates, result } = body || {};
-  if (!Number.isFinite(area) || area <= 0 || !Number.isFinite(result?.biomass) ||
-      !Array.isArray(coordinates) || coordinates.length < 3 ||
-      !coordinates.every(point => Number.isFinite(point?.lat) && Number.isFinite(point?.lng)) ||
-      typeof result.imageUrl !== "string" || !result.imageUrl.startsWith(pngPrefix) ||
-      result.imageUrl.length > pngPrefix.length + Math.ceil(maxImageBytes / 3) * 4) {
-    return failure("Calculate a biomass result before sending the report.", 400);
+  let body;
+  try {
+    body = await readBoundedJson(request, 1024);
+  } catch (error) {
+    if (error instanceof JsonBodyError) return failure(error.message, error.status);
+    throw error;
   }
-
-  const image = Buffer.from(result.imageUrl.slice(pngPrefix.length), "base64");
-  if (image.length > maxImageBytes || image.toString("hex", 0, 8) !== pngSignature) {
-    return failure("The report does not contain a usable PNG image.", 400);
+  const { predictionId, surveyId } = body ?? {};
+  const id = surveyId ?? predictionId;
+  if ((surveyId != null && predictionId != null) || typeof id !== "string" || !mongoose.isObjectIdOrHexString(id)) {
+    return failure("Select a verified biomass result before sending the report.", 400);
   }
 
   const config = getMailConfig();
   if (!config) return failure("Email delivery is not configured on the server.", 503);
+
+  let report;
+  try {
+    await dbConnect();
+    report = surveyId
+      ? await Biomass.findOne({ _id: id, ownerId: user.id, verifiedPrediction: true }).lean()
+      : (await BiomassPrediction.findOne({ _id: id, ownerId: user.id, expiresAt: { $gt: new Date() } }).lean())?.survey;
+    if (!report) return failure("Verified result unavailable. Recalculate before sending the report.", 404);
+  } catch {
+    return failure("Could not load the report. Try again later.", 503);
+  }
+  const { area, biomass, coordinates, imageUrl } = report;
+  if (!imageUrl?.startsWith(pngPrefix) || imageUrl.length > pngPrefix.length + Math.ceil(maxImageBytes / 3) * 4) {
+    return failure("The report does not contain a usable PNG image.", 400);
+  }
+  const image = Buffer.from(imageUrl.slice(pngPrefix.length), "base64");
+  if (image.length > maxImageBytes || image.toString("hex", 0, 8) !== pngSignature) {
+    return failure("The report does not contain a usable PNG image.", 400);
+  }
+  try {
+    if (!await reserveReportSend(user.id)) return failure("The daily report send limit has been reached.", 429);
+  } catch {
+    return failure("Email delivery is temporarily unavailable.", 503);
+  }
 
   try {
     const transporter = nodemailer.createTransport(config.transport);
@@ -61,7 +89,7 @@ export async function POST(request) {
       text: [
         "Biomass calculation report",
         "Area: " + area.toFixed(4) + " km²",
-        "Mean biomass density: " + result.biomass.toFixed(2) + " t/ha",
+        "Mean biomass density: " + biomass.toFixed(2) + " t/ha",
         "",
         "Selected coordinates:",
         ...coordinates.map(({ lat, lng }) => lat.toFixed(6) + ", " + lng.toFixed(6)),
