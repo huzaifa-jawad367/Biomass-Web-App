@@ -1,12 +1,13 @@
-const lowDensityColor = "#000080";
-const densityGradient = `linear-gradient(to right, ${lowDensityColor}, #00e0ff, #ffff00, #800000)`;
+import { densityPalettes } from "../lib/biomassReportPresentation.mjs";
 
-export default function DensityLegend({ range, barClassName, showLabels = false }) {
+export default function DensityLegend({ range, barClassName, showLabels = false, viridis = false }) {
   const { min, max } = range;
+  const palette = densityPalettes[viridis ? "viridis" : "legacy"];
+  const background = min === max ? palette[0] : `linear-gradient(to right, ${palette.join(", ")})`;
   return (
     <>
       <div aria-hidden="true" className={barClassName}
-        style={{ background: min === max ? lowDensityColor : densityGradient }} />
+        style={{ background }} />
       <div className="flex justify-between tabular-nums">
         <span>{showLabels && "Min "}{min.toFixed(2)}</span>
         <span>{showLabels && "Max "}{max.toFixed(2)}</span>

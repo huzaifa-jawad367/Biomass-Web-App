@@ -47,9 +47,9 @@ const Survey = ({ survey, onDelete }) => {
                 <TableCell className="p-3">{item.biomass}</TableCell>
                 <TableCell className="p-3">
                   <img
-                    src={item.imageUrl}
-                    alt="Survey"
-                    className="w-12 h-12 object-cover rounded border"
+                    src={item.nativeRasterUrl ?? item.imageUrl}
+                    alt="Survey biomass raster"
+                    className="w-12 h-12 object-contain rounded border [image-rendering:pixelated]"
                   />
                 </TableCell>
                 <TableCell className="p-3 space-x-2">

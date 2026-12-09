@@ -10,7 +10,7 @@ const facts = normalizeReportFacts({
   coordinates: [[1, 2]],
   imageUrl: "private image",
 });
-const interpretation = "The heatmap shows modeled variation within the parcel. The mean describes the parcel as a whole.";
+const interpretation = "The biomass raster shows modeled variation within the parcel. The mean describes the parcel as a whole.";
 
 test("accepts old surveys while rejecting inconsistent pixel statistics", () => {
   assert.deepEqual(normalizeReportFacts({ area: 0.4, meanDensity: 18 }), {
