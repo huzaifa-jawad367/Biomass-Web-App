@@ -47,6 +47,7 @@ except Exception as e:
 # BioMassters feature order: ascending VV/VH, descending VV/VH, ten
 # Sentinel-2 reflectance bands, then cloud probability.
 PATCH_SIZE = 256
+IMAGERY_YEAR = 2023
 SAR_MIN = np.array([-25, -62, -25, -60], dtype=np.float32)
 SAR_MAX = np.array([29, 28, 30, 22], dtype=np.float32)
 OPTICAL_MAX = np.array(
@@ -77,7 +78,7 @@ def get_monthly_images(coordinates, output_dir):
     frames = []
     available = []
     grid = None
-    start = datetime(2023, 1, 1)
+    start = datetime(IMAGERY_YEAR, 1, 1)
 
     for month in range(12):
         begin = (start + relativedelta(months=month)).strftime("%Y-%m-%d")
@@ -221,6 +222,12 @@ def render_biomass(reconstructed_map, coordinates, grid):
         float(values.mean()), base64.b64encode(png_buffer).decode("ascii"),
         {"west": west, "south": south, "east": east, "north": north},
         {"min": float(minimum), "max": float(maximum)},
+        {
+            "imageryYear": IMAGERY_YEAR,
+            "medianDensity": float(np.median(values)),
+            "validPixels": int(valid.sum()),
+            "parcelPixels": int(inside.sum()),
+        },
     )
 
 
@@ -238,13 +245,16 @@ async def predict_biomass(
             polygon = coordinates["coordinates"]
             frames, missing_months, grid = get_monthly_images(polygon, temp_dir)
             reconstructed_map = predict_map(frames, missing_months, batch_size)
-            average_biomass, encoded_image, bounds, density_range = render_biomass(reconstructed_map, polygon, grid)
+            average_biomass, encoded_image, bounds, density_range, report_metrics = render_biomass(
+                reconstructed_map, polygon, grid
+            )
 
             return JSONResponse({
                 "biomass": average_biomass,
                 "raster_map": encoded_image,
                 "raster_bounds": bounds,
                 "density_range": density_range,
+                "report_metrics": report_metrics,
                 "message": "Prediction successful"
             })
 

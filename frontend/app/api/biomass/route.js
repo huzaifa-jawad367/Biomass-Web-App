@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import dbConnect from "../../../lib/dbConnect";
 import Biomass from "../../../models/Biomass";
 import { createClient } from "../../../utils/supabase/server";
+import { normalizeReportMetrics } from "../../../lib/biomassReport.mjs";
 
 async function signedInEmail() {
   const supabase = await createClient();
@@ -19,7 +20,7 @@ export async function POST(request) {
     const userEmail = await signedInEmail();
     if (!userEmail) return unauthorized();
 
-    const { coordinates, imageUrl, biomass, rasterBounds, densityRange, area } = await request.json();
+    const { coordinates, imageUrl, biomass, rasterBounds, densityRange, area, reportMetrics } = await request.json();
     const validCoordinates = Array.isArray(coordinates) && coordinates.length >= 3 &&
       coordinates.every(coord => Number.isFinite(coord?.lat) && Math.abs(coord.lat) <= 90 &&
         Number.isFinite(coord?.lng) && Math.abs(coord.lng) <= 180);
@@ -32,13 +33,17 @@ export async function POST(request) {
     const validRange = densityRange == null || (
       Number.isFinite(densityRange.min) && Number.isFinite(densityRange.max) && densityRange.min <= densityRange.max
     );
-    if (!validCoordinates || !validBounds || !validRange ||
+    const metrics = normalizeReportMetrics(reportMetrics, densityRange);
+    if (!validCoordinates || !validBounds || !validRange || (reportMetrics != null && !metrics) ||
         !Number.isFinite(biomass) || typeof imageUrl !== "string" || !imageUrl) {
       return NextResponse.json({ message: "Invalid survey result." }, { status: 400 });
     }
 
     await dbConnect();
-    const survey = await Biomass.create({ coordinates, imageUrl, biomass, userEmail, rasterBounds, densityRange, area });
+    const survey = await Biomass.create({
+      coordinates, imageUrl, biomass, userEmail, rasterBounds, densityRange, area,
+      reportMetrics: metrics ?? undefined,
+    });
     return NextResponse.json({ data: survey }, { status: 201 });
   } catch (error) {
     console.error("Error saving biomass data:", error);

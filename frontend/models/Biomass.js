@@ -22,6 +22,12 @@ const biomassSchema = new mongoose.Schema({
   },
   rasterBounds: { north: Number, south: Number, east: Number, west: Number },
   densityRange: { min: Number, max: Number },
+  reportMetrics: {
+    imageryYear: Number,
+    medianDensity: Number,
+    validPixels: Number,
+    parcelPixels: Number,
+  },
   area: Number,
   createdAt: {
     type: Date,

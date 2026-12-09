@@ -90,6 +90,30 @@ A modern web application built with Next.js, featuring authentication, database 
    Put local credential overrides in an ignored environment file and restart
    the frontend to apply them.
 
+   Biomass reports use a built-in interpretation template by default when no
+   language model is configured. To enable OpenAI, set these in the frontend's
+   ignored `.env.development.local` file and restart Next.js:
+
+   ```env
+   BIOMASS_REPORT_PROVIDER=openai
+   OPENAI_API_KEY=your_server_side_key
+   BIOMASS_REPORT_MODEL=gpt-4.1-mini
+   ```
+
+   For a lightweight local model, run an OpenAI-compatible chat server, such
+   as Ollama with `ollama pull qwen2.5:3b`, and use:
+
+   ```env
+   BIOMASS_REPORT_PROVIDER=local
+   BIOMASS_REPORT_LOCAL_BASE_URL=http://127.0.0.1:11434/v1
+   BIOMASS_REPORT_MODEL=qwen2.5:3b
+   ```
+
+   To force the built-in template, set `BIOMASS_REPORT_PROVIDER=template`.
+   Only numerical summary facts go to the configured model. The parcel
+   coordinates and heatmap are not sent. The preview uses the template if the
+   model is unavailable or returns an unusable answer.
+
 4. Run the development server:
    ```bash
    npm run dev
