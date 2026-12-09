@@ -20,6 +20,7 @@ const biomassSchema = new mongoose.Schema({
     type: String,
     required: true,
   },
+  verifiedPrediction: Boolean,
   rasterBounds: { north: Number, south: Number, east: Number, west: Number },
   densityRange: { min: Number, max: Number },
   reportMetrics: {
