@@ -9,7 +9,7 @@ export default async function Home({ searchParams }) {
   }
 
   return (
-    <div className="top-24 relative mx-auto flex justify-center items-center ">
+    <div className="flex justify-center pt-24 pb-6">
       <DrawingMap initialSurvey={(await searchParams).survey} />
     </div>
   );
