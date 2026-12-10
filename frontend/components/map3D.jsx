@@ -96,7 +96,7 @@ export default function DrawingMap({ initialSurvey }) {
         },
         savedId: data._id,
       });
-      setOverlayVisible(Boolean(bounds && !data.nativeRasterUrl));
+      setOverlayVisible(Boolean(bounds));
       if (zoom) {
         const bounds = new maps.LatLngBounds();
         for (const point of data.coordinates) bounds.extend(point);
@@ -221,7 +221,7 @@ export default function DrawingMap({ initialSurvey }) {
           metrics: prediction.report_metrics ?? null,
         },
       });
-      setOverlayVisible(!prediction.native_raster);
+      setOverlayVisible(true);
     } catch (failure) {
       setError(failure.message === "Failed to fetch"
         ? "Could not reach the prediction service."
